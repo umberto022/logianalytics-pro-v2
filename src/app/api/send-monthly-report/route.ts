@@ -2,14 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { Resend } from "resend";
 import { getAdminDb } from "@/lib/firebase-admin";
 import { buildMonthlyReport, buildEmailHtml } from "@/lib/monthlyReport";
+import { verifyBearerSecret } from "@/lib/workerAuth";
+
+export const dynamic = "force-dynamic";
 
 const getResend = () => new Resend(process.env.RESEND_API_KEY);
 
 // Vercel Cron calls this route once a month (vercel.json: "0 9 1 * *").
 // Authorization header must match CRON_SECRET env var.
-export async function POST(req: NextRequest) {
+async function handle(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
-  if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!verifyBearerSecret(authHeader, process.env.CRON_SECRET)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -54,3 +57,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
 }
+
+// Vercel Cron usa GET; POST se conserva para llamadas manuales existentes.
+export const GET = handle;
+export const POST = handle;
