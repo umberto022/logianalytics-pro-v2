@@ -5,7 +5,7 @@
 - **Auth**: Firebase Authentication (email/password + Google)
 - **Database**: Firestore (tiempo real, sin SQLite)
 - **Storage**: Firebase Storage (exportaciones)
-- **Hosting**: Firebase Hosting
+- **Hosting**: Vercel (Next.js y rutas API)
 
 ## 1. Crear proyecto Firebase
 
@@ -34,24 +34,72 @@ npm run dev
 
 Abre http://localhost:3000
 
-## 4. Desplegar en Firebase Hosting
+## 4. Desplegar en Vercel
 
-```bash
-# Instala Firebase CLI si no lo tienes
-npm install -g firebase-tools
+La aplicación requiere servidor para las rutas `/api`, webhooks y tareas programadas.
+Vercel publica la aplicación; Firebase mantiene autenticación, datos y reglas.
+No publicar la carpeta `out`: puede contener una exportación antigua y no ejecuta las rutas API.
 
-# Login
-firebase login
+### Preparación (una vez por equipo)
 
-# Actualiza .firebaserc con tu project ID
-firebase use TU_PROJECT_ID
+Desde la raíz del proyecto, con Node.js y npm instalados:
 
-# Despliega reglas de Firestore
-firebase deploy --only firestore:rules
-
-# Build y deploy completo
-npm run deploy
+```powershell
+npx vercel login
+npx vercel link --project logianalytics-pro-v2
 ```
+
+Selecciona el equipo propietario del proyecto existente. Comprueba que `.vercel/project.json`
+corresponde a `logianalytics-pro-v2` antes de publicar. No crear un proyecto nuevo por accidente.
+`npx` puede solicitar instalar la CLI de Vercel si no está disponible.
+
+En Vercel, comprueba el framework **Next.js**, el comando de build `npm run build`
+y el directorio de salida predeterminado del framework (no `out`).
+Configura las variables necesarias por entorno, usando `.env.local.example` como referencia;
+los secretos permanecen en el servidor, nunca en variables `NEXT_PUBLIC_*`.
+Una vista previa que use Firebase de producción también puede modificar datos reales:
+usa servicios de prueba para verificar ventas, facturas y mensajes.
+
+### Vista previa y producción
+
+```powershell
+# Publicar una vista previa; no cambia el dominio de producción.
+npm run deploy
+
+# Publicar en producción, únicamente al decidir liberar los cambios.
+npm run deploy:prod
+```
+
+Vercel ejecuta el build remoto. No hace falta compilar dos veces para publicar.
+Antes de liberar, revisar los cambios y verificar únicamente las funciones afectadas.
+Tras publicar, revisar el build y comprobar acceso y las rutas API modificadas.
+Los cron de `vercel.json` corresponden a producción; comprobar su configuración al liberar.
+
+Para recuperar una versión anterior desde el proyecto vinculado:
+
+```powershell
+npx vercel rollback
+```
+
+El rollback de la aplicación no revierte datos, reglas ni cambios externos.
+Después de un rollback, Vercel desactiva la asignación automática del dominio;
+revisar la liberación siguiente y usar `vercel promote` cuando corresponda.
+
+### Reglas de Firebase (publicación independiente)
+
+Solo cuando se hayan modificado y validado las reglas o los índices:
+
+```powershell
+npx firebase-tools login
+npx firebase-tools use TU_PROJECT_ID
+npx firebase-tools deploy --only firestore:rules,firestore:indexes
+```
+
+`firebase.json` conserva Firestore y emuladores; ya no configura hosting estático.
+Las reglas de Storage se deben configurar y publicar por separado si se utilizan.
+
+Referencias: [Vercel deploy](https://vercel.com/docs/cli/deploy) y
+[rollback](https://vercel.com/docs/instant-rollback).
 
 ## 5. Estructura de Firestore
 
@@ -74,6 +122,6 @@ sales/{userId}/records/{saleId}             → Ventas
 | Escalabilidad  | ~100 usuarios          | Millones de usuarios              |
 | Seguridad      | Sin rate limiting      | Firebase Auth nativo              |
 | Login social   | No                     | Google Sign-In                    |
-| Hosting        | Local                  | Firebase Hosting (CDN global)     |
+| Hosting        | Local                  | Vercel (Next.js + API)     |
 | PWA            | Meta tags sin soporte  | Manifest + offline ready          |
 | Tipos          | Sin type hints         | TypeScript estricto               |

@@ -32,7 +32,8 @@
     "sandbox:synthetic-template-event": "node scripts/whatsapp-sandbox/synthetic-template-event.mjs",
     "sandbox:link-waba": "node scripts/whatsapp-sandbox/link-waba.mjs",
     "sandbox:template": "node scripts/whatsapp-sandbox/template.mjs",
-    "deploy": "npm run build && firebase deploy --only hosting"
+    "deploy": "npx vercel deploy",
+    "deploy:prod": "npx vercel deploy --prod"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.1",
