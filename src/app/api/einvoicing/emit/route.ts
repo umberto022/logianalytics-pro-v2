@@ -4,6 +4,14 @@ import { getAlanubeConfig, alanubeCreateInvoice, AlanubeError } from "@/lib/einv
 import { buildAlanubePayload, buildInvoiceDraft } from "@/lib/einvoicing/mapper";
 import { defaultECfType } from "@/lib/firestore/einvoicing";
 import type { Company, ECfType, Sale } from "@/types";
+import { z } from "zod";
+import { reserveInvoice, InvoiceReservationError } from "@/lib/einvoicing/reserveInvoice";
+
+const emissionSchema = z.object({
+  saleOrderId: z.string().min(1).max(128).regex(/^[^/]+$/).optional(),
+  saleId: z.string().min(1).max(128).regex(/^[^/]+$/).optional(),
+  eCfType: z.enum(["31", "32"]).optional(),
+}).refine((body) => Boolean(body.saleOrderId) !== Boolean(body.saleId));
 
 // Los otros endpoints/mapeos aún no están armados.
 function isEmittableType(t: ECfType): t is "31" | "32" {
@@ -31,13 +39,12 @@ export async function POST(req: NextRequest) {
     }
     const workspaceId = (callerProfile.workspaceId as string | undefined) ?? decoded.uid;
 
-    const body = await req.json();
-    const { saleOrderId, saleId, eCfType: requestedType } = body as {
-      saleOrderId?: string; saleId?: string; eCfType?: ECfType;
-    };
-    if (!saleOrderId && !saleId) {
-      return NextResponse.json({ error: "Falta saleOrderId o saleId" }, { status: 400 });
+    const parsed = emissionSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Indica una sola venta u orden válida y un tipo de e-CF soportado (31 o 32)" }, { status: 400 });
     }
+    let { saleOrderId } = parsed.data;
+    const { saleId, eCfType: requestedType } = parsed.data;
 
     // ── 1. Cargar la(s) línea(s) de venta ──────────────────────────────────
     const recordsCol = db.collection("sales").doc(workspaceId).collection("records");
@@ -45,21 +52,25 @@ export async function POST(req: NextRequest) {
     if (saleOrderId) {
       const snap = await recordsCol.where("saleOrderId", "==", saleOrderId).get();
       if (snap.empty) return NextResponse.json({ error: "Venta no encontrada" }, { status: 404 });
-      sales = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Sale));
+      sales = snap.docs.map((d) => ({ ...d.data(), id: d.id } as Sale));
     } else {
       const snap = await recordsCol.doc(saleId!).get();
       if (!snap.exists) return NextResponse.json({ error: "Venta no encontrada" }, { status: 404 });
-      sales = [{ id: snap.id, ...snap.data() } as Sale];
+      const sale = { ...snap.data(), id: snap.id } as Sale;
+      if (sale.saleOrderId) {
+        saleOrderId = sale.saleOrderId;
+        const order = await recordsCol.where("saleOrderId", "==", saleOrderId).get();
+        sales = order.docs.map((d) => ({ ...d.data(), id: d.id } as Sale));
+      } else {
+        sales = [sale];
+      }
     }
 
-    // ── 2. Evitar doble emisión ─────────────────────────────────────────────
-    const invoicesCol = db.collection("electronicInvoices").doc(workspaceId).collection("records");
-    const dupQuery = saleOrderId
-      ? await invoicesCol.where("saleOrderId", "==", saleOrderId).limit(1).get()
-      : await invoicesCol.where("saleIds", "array-contains", saleId!).limit(1).get();
-    const existing = dupQuery.docs[0];
-    if (existing && ["enviado", "aceptado"].includes(existing.data().status)) {
-      return NextResponse.json({ error: "Esta venta ya tiene un e-CF emitido", invoiceId: existing.id }, { status: 409 });
+    // Preparar y validar montos antes de reservar numeración.
+    if (!sales.length || sales.some((sale) => !Number.isFinite(sale.totalRevenue)
+      || sale.totalRevenue <= 0 || !Number.isFinite(sale.quantity) || sale.quantity <= 0
+      || !Number.isFinite(sale.unitPrice) || sale.unitPrice <= 0)) {
+      return NextResponse.json({ error: "La venta contiene cantidades o montos inválidos" }, { status: 422 });
     }
 
     // ── 3. Cargar datos fiscales de la empresa ──────────────────────────────
@@ -95,31 +106,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // ── 5. Asignar el próximo e-NCF del rango autorizado por DGII ───────────
-    const eNcf = await allocateNextENcf(db, companyId, eCfType);
-    if (!eNcf) {
-      return NextResponse.json(
-        {
-          error: `No hay rango de e-NCF cargado (o está agotado) para el tipo ${eCfType}. ` +
-            "Configuralo en Configuración con el rango que te autorizó DGII.",
-        },
-        { status: 422 }
-      );
+    const draft = buildInvoiceDraft({ company, eNcf: "", eCfType, sales });
+    if (!Number.isFinite(draft.totalAmount) || !Number.isFinite(draft.itbis)) {
+      return NextResponse.json({ error: "El total de la venta no es válido" }, { status: 422 });
     }
-
-    // ── 6. Crear el borrador local ──────────────────────────────────────────
-    const draft = buildInvoiceDraft({ company, eNcf, eCfType, sales });
-    const draftRef = await invoicesCol.add({
-      saleOrderId: saleOrderId ?? undefined,
-      saleIds: sales.map((s) => s.id),
-      eCfType,
-      status: "borrador",
-      eNcf,
-      ...draft,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+    const { invoiceRef: draftRef, eNcf } = await reserveInvoice(db, {
+      workspaceId, companyId, saleOrderId, sales, eCfType, draft,
     });
-
     // ── 7. Enviar a Alanube ──────────────────────────────────────────────────
     try {
       const payload = buildAlanubePayload({ company, eNcf, eCfType, sales });
@@ -134,34 +127,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, invoiceId: draftRef.id, eNcf, response });
     } catch (e) {
       const message = e instanceof AlanubeError ? e.message : e instanceof Error ? e.message : "Error desconocido";
-      await draftRef.update({ status: "error", errorMessage: message, updatedAt: new Date() });
-      // Nota: el e-NCF ya se consumió del rango aunque el envío haya fallado.
-      // Si DGII/Alanube confirma que no se puede reintentar con el mismo
-      // número, este caso va a necesitar lógica de "liberar" el número — no
-      // implementado todavía porque depende del comportamiento real de Alanube.
+      await draftRef.update({ status: "error", errorMessage: `${message}. No vuelvas a emitir sin consultar el estado en Alanube`, updatedAt: new Date() });
+      // Un timeout no demuestra que Alanube no recibió el documento.
+      // La reserva se conserva; nunca liberar el e-NCF ni reenviar automáticamente.
       return NextResponse.json({ error: message, invoiceId: draftRef.id }, { status: 502 });
     }
   } catch (e) {
+    if (e instanceof InvoiceReservationError) {
+      return NextResponse.json({ error: e.message, ...(e.invoiceId ? { invoiceId: e.invoiceId } : {}) }, { status: e.status });
+    }
     console.error("e-CF emit error:", e);
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
-}
-
-async function allocateNextENcf(
-  db: FirebaseFirestore.Firestore,
-  companyId: string,
-  eCfType: ECfType
-): Promise<string | null> {
-  const companyRef = db.collection("companies").doc(companyId);
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(companyRef);
-    const sequences = snap.data()?.eCfSequences as Company["eCfSequences"] | undefined;
-    const range = sequences?.[eCfType];
-    if (!range || range.nextNumber > range.rangeEnd) return null;
-
-    tx.update(companyRef, {
-      [`eCfSequences.${eCfType}.nextNumber`]: range.nextNumber + 1,
-    });
-    return `E${eCfType}${String(range.nextNumber).padStart(10, "0")}`;
-  });
 }

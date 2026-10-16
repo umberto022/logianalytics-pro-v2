@@ -34,10 +34,9 @@ export default function FacturacionElectronicaPage() {
   const invoicedKeys = useMemo(() => {
     const set = new Set<string>();
     for (const inv of invoices) {
-      if (["enviado", "aceptado"].includes(inv.status)) {
-        if (inv.saleOrderId) set.add(inv.saleOrderId);
-        else inv.saleIds.forEach((id) => set.add(id));
-      }
+      // También un borrador/error puede haber llegado al proveedor: revisar antes de reemitir.
+      if (inv.saleOrderId) set.add(inv.saleOrderId);
+      inv.saleIds.forEach((id) => set.add(id));
     }
     return set;
   }, [invoices]);
@@ -74,7 +73,7 @@ export default function FacturacionElectronicaPage() {
     return result.sort((a, b) => b.date.getTime() - a.date.getTime());
   }, [sales]);
 
-  const pending = groups.filter((g) => !invoicedKeys.has(g.key));
+  const pending = groups.filter((g) => !invoicedKeys.has(g.key) && !g.sales.some((sale) => invoicedKeys.has(sale.id)));
 
   async function emit(group: SaleGroup) {
     if (!user) return;
@@ -148,7 +147,7 @@ export default function FacturacionElectronicaPage() {
                   <span className="text-sm font-bold text-slate-700 dark:text-slate-200">{fmtCurrency(g.total)}</span>
                   <button
                     onClick={() => emit(g)}
-                    disabled={emitting === g.key}
+                    disabled={emitting !== null}
                     className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white disabled:opacity-50 transition"
                   >
                     <Send size={13} />

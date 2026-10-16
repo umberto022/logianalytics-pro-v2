@@ -51,7 +51,7 @@ describe("reporte mensual programado", () => {
   });
 
   it("sin CRON_SECRET rechaza incluso Bearer undefined", async () => {
-    vi.stubEnv("CRON_SECRET", undefined);
+    delete process.env.CRON_SECRET;
     const response = await GET(request("GET", "Bearer undefined"));
     expect(response.status).toBe(401);
     expect(mocks.getAdminDb).not.toHaveBeenCalled();
