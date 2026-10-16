@@ -30,6 +30,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("CRON_SECRET", SECRET);
   vi.stubEnv("RESEND_API_KEY", "test-only-key");
+  vi.stubEnv("MONTHLY_REPORTS_ENABLED", "true");
   mocks.getAdminDb.mockReturnValue({ collection: () => ({ get: mocks.getUsers }) });
   mocks.getUsers.mockResolvedValue({ docs: [{
     id: "employee-test",
@@ -43,6 +44,14 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("reporte mensual programado", () => {
+  it("el cron queda apagado por defecto y no consulta usuarios ni envía correos", async () => {
+    delete process.env.MONTHLY_REPORTS_ENABLED;
+    const response = await GET(request("GET", `Bearer ${SECRET}`));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ skipped: true, reason: "scheduled_reports_disabled" });
+    expect(mocks.getAdminDb).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
   it.each(["GET", "POST"])("%s sin autorización no consulta datos ni envía correo", async (method) => {
     const response = await (method === "GET" ? GET : POST)(request(method));
     expect(response.status).toBe(401);

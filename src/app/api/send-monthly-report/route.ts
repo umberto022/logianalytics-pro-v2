@@ -59,5 +59,13 @@ async function handle(req: NextRequest) {
 }
 
 // Vercel Cron usa GET; POST se conserva para llamadas manuales existentes.
-export const GET = handle;
+export async function GET(req: NextRequest) {
+  if (!verifyBearerSecret(req.headers.get("authorization"), process.env.CRON_SECRET)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (process.env.MONTHLY_REPORTS_ENABLED !== "true") {
+    return NextResponse.json({ skipped: true, reason: "scheduled_reports_disabled" });
+  }
+  return handle(req);
+}
 export const POST = handle;
