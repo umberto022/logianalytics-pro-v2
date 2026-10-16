@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { updatePassword, type User } from "firebase/auth";
 import { doc, updateDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 import { updateUserProfile } from "@/lib/firestore/users";
-import { createCompany, getCompany, updateCompany } from "@/lib/firestore/companies";
+import { createCompany, getCompany, updateCompany, saveCompanyRnc } from "@/lib/firestore/companies";
+import { normalizeCompanyRnc } from "@/lib/companyRnc";
+import { CompanyRncField } from "@/components/ui/CompanyRncField";
 import { getCatalogSettings } from "@/lib/firestore/catalogSettings";
 import { uploadToCloudinary } from "@/lib/cloudinaryUpload";
 import { useAuth } from "@/contexts/AuthContext";
@@ -142,6 +144,8 @@ export default function ConfiguracionPage() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [savingProfile,  setSavingProfile]  = useState(false);
   const [savingCompany,  setSavingCompany]  = useState(false);
+  const [savingRnc, setSavingRnc] = useState(false);
+  const rncSaving = useRef(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [savedProfile,   setSavedProfile]   = useState(false);
   const [savedCompany,   setSavedCompany]   = useState(false);
@@ -215,7 +219,7 @@ export default function ConfiguracionPage() {
         }
       });
     }
-  }, [profile]);
+  }, [profile?.companyId]);
 
   useEffect(() => {
     if (!user || !isAdmin) return;
@@ -284,27 +288,51 @@ export default function ConfiguracionPage() {
     setSavingProfile(false);
   }
 
+  async function autoSaveRnc(rif: string) {
+    if (!user || !isAdmin || rncSaving.current) throw new Error("No se puede guardar en este momento");
+    rncSaving.current = true;
+    setSavingRnc(true);
+    try {
+      const result = await saveCompanyRnc(user.uid, rif, {
+        ...comp, name: comp.name.trim() || profile?.companyName || "",
+      });
+      setCompany(result.company);
+      if (result.created) await refreshProfile();
+    } finally {
+      rncSaving.current = false;
+      setSavingRnc(false);
+    }
+  }
   async function saveCompany(e: React.FormEvent) {
     e.preventDefault();
-    if (!user) return;
+    if (!user || rncSaving.current) return;
+    const isDominican = comp.country === "República Dominicana";
+    const rif = isDominican && comp.rif ? normalizeCompanyRnc(comp.rif) : comp.rif;
+    if ((isDominican && comp.rif && !rif) || (isDominican && company?.rif && !comp.rif)) {
+      toast.error("Revisa el RNC antes de guardar. El dato anterior se conserva.");
+      return;
+    }
     setSavingCompany(true);
-    if (company) {
-      await updateCompany(company.id, comp);
+    try {
+      const data = { ...comp, rif: rif || "" };
+      if (company) {
+        await updateCompany(company.id, data);
+        setCompany({ ...company, ...data });
+      } else if (isDominican && rif) {
+        const result = await saveCompanyRnc(user.uid, rif, data);
+        await updateCompany(result.company.id, data);
+        setCompany({ ...result.company, ...data });
+      } else {
+        const result = await createCompany(user.uid, data);
+        if (!result.ok || !result.id) throw new Error(result.message);
+        await updateUserProfile(user.uid, { companyId: result.id, companyName: comp.name });
+      }
       await refreshProfile();
       flashSaved(setSavedCompany);
-    } else {
-      const r = await createCompany(user.uid, comp);
-      if (r.ok) {
-        await updateUserProfile(user.uid, { companyId: r.id, companyName: comp.name });
-        await refreshProfile();
-        flashSaved(setSavedCompany);
-      } else {
-        toast.error(r.message);
-      }
-    }
-    setSavingCompany(false);
+    } catch {
+      toast.error("No se pudieron guardar los datos de la empresa");
+    } finally { setSavingCompany(false); }
   }
-
   async function saveECf(e: React.FormEvent) {
     e.preventDefault();
     if (!company) return;
@@ -439,7 +467,6 @@ export default function ConfiguracionPage() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
               {[
                 { label: "Nombre de la empresa *", key: "name" as const },
-                { label: "RIF / NIT / RFC",        key: "rif" as const  },
                 { label: "Teléfono",               key: "phone" as const },
                 { label: "Email empresarial",      key: "email" as const },
               ].map(({ label, key }) => (
@@ -449,6 +476,17 @@ export default function ConfiguracionPage() {
                 </div>
               ))}
 
+              {comp.country === "República Dominicana" ? (
+                <CompanyRncField value={comp.rif} savedValue={company?.rif ?? ""}
+                  onChange={(rif) => setComp((previous) => ({ ...previous, rif }))}
+                  onSave={autoSaveRnc} disabled={savingCompany || Boolean(profile?.companyId && !company)}
+                  inputClassName={inputCls} labelClassName={labelCls} />
+              ) : (
+                <div>
+                  <label htmlFor="company-tax-id" className={labelCls}>RIF / NIT / RFC</label>
+                  <input id="company-tax-id" value={comp.rif} onChange={(event) => setComp((previous) => ({ ...previous, rif: event.target.value }))} className={inputCls} />
+                </div>
+              )}
               <div>
                 <label className={labelCls}>Industria</label>
                 <select value={comp.industry} onChange={(e) => setComp((p) => ({ ...p, industry: e.target.value }))}
@@ -475,7 +513,7 @@ export default function ConfiguracionPage() {
             <div className="mb-4 p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-700/30">
               <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-100 mb-1">Identidad visual</h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-                Nombre y logo para mostrar en el menú, la factura y el título de la pestaña. El nombre y RIF fiscales de arriba
+                Nombre y logo para mostrar en el menú, la factura y el título de la pestaña. El nombre y documento fiscal de arriba
                 no cambian — siguen siendo los que se usan para la facturación electrónica (DGII).
               </p>
 
@@ -509,7 +547,7 @@ export default function ConfiguracionPage() {
               </div>
             </div>
 
-            <button type="submit" disabled={savingCompany}
+            <button type="submit" disabled={savingCompany || savingRnc}
               className={`font-semibold px-6 py-2.5 rounded-lg transition disabled:opacity-50 flex items-center gap-2 ${savedCompany ? "bg-emerald-600 text-white" : "bg-brand-600 hover:bg-brand-700 text-white"}`}>
               {savingCompany ? "Guardando…" : savedCompany ? <><CheckCircle2 size={16} /> Guardado</> : (company ? "Actualizar empresa" : "Registrar empresa")}
             </button>
@@ -524,7 +562,7 @@ export default function ConfiguracionPage() {
             <Receipt size={16} className="text-brand-500" /> Facturación electrónica (DGII)
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400 mb-5">
-            El RNC se toma del campo &quot;RIF / NIT / RFC&quot; de arriba. LogiAnalytics es la cuenta
+            Se utiliza el RNC guardado en los datos de esta empresa. Guardarlo no activa por sí solo la emisión fiscal. LogiAnalytics es la cuenta
             principal en Alanube — esta empresa debe registrarse ahí como compañía asociada primero;
             pegá acá el ID que Alanube le asigne, más la categoría de contribuyente y el rango de
             e-NCF que le haya autorizado DGII para cada tipo de comprobante.
