@@ -19,3 +19,7 @@ evidence/
 
 # Credenciales de PRODUCCION de Meta/QStash en esta maquina (nunca al repo)
 .env.production-meta.local
+
+# Cache incremental de TypeScript (se regenera en cada tsc)
+tsconfig.tsbuildinfo
+*.tsbuildinfo
