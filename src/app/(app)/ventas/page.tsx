@@ -1152,7 +1152,7 @@ export default function VentasPage() {
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                        NCF <span className="text-slate-400 font-normal">(auto si vacío)</span>
+                        NCF <span className="text-slate-400 font-normal">(opcional · solo si ya tienes uno autorizado)</span>
                       </label>
                       <input value={ncf} onChange={(e) => setNcf(e.target.value)} placeholder="B02XXXXXXXX"
                         className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder-slate-400 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-brand-500" />

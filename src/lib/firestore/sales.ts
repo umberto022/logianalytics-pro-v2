@@ -140,10 +140,9 @@ export async function registerSaleOrder(
     const sfx = saleOrderId.slice(-4).toUpperCase();
     const invoiceNumber = `FAC-${yy}${mm}${dd}-${sfx}`;
 
-    // Auto-generate NCF: B01 if client has RNC, B02 (consumidor final) otherwise
-    const ncfType = params.clientRnc ? "B01" : "B02";
-    const ncfSeq  = saleOrderId.slice(-8).toUpperCase();
-    const ncf     = params.ncf || `${ncfType}${yy}${mm}${dd}${ncfSeq}`;
+    // El NCF solo se guarda si una persona lo escribió (campo opcional). El
+    // sistema ya no fabrica números "B01/B02": no están autorizados por la DGII.
+    const ncf = (params.ncf ?? "").trim();
 
     const batch = writeBatch(db);
 

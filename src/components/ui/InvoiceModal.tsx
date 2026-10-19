@@ -4,10 +4,17 @@ import { useState } from "react";
 import { X, Printer, Download, CheckCircle2, Clock, CreditCard, FileText } from "lucide-react";
 import { fmtCurrency } from "@/lib/utils";
 import type { PaymentStatus } from "@/types";
+import { declaredNcf, escapeHtml as esc, receiptNumber, NON_FISCAL_NOTICE } from "@/lib/commercialDocs";
 
 export interface InvoiceData {
+  /** "recibo" (default) = venta registrada; "cotizacion" = oferta aún no vendida. Ninguno es fiscal. */
+  kind?: "recibo" | "cotizacion";
+  /** Recibo: número guardado de la venta (FAC-…, se muestra como REC-…). Cotización: número COT-… ya formado. */
   invoiceNumber: string;
+  /** Solo se muestra si una persona lo escribió a mano; el sistema no lo valida. */
   ncf?: string;
+  /** Cotización: líneas de resumen ya calculadas (el catálogo maneja descuento/envío/anticipo). */
+  quoteSummary?: Array<{ label: string; value: string; tone?: "discount" | "grand" }>;
   date: Date;
   dueDate?: Date;
   // Client
@@ -65,12 +72,15 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
   const itbis        = withTax ? +(subtotalBase * 0.18).toFixed(2) : 0;
   const subtotalExcl = withTax ? +(subtotalBase / 1.18).toFixed(2) : subtotalBase;
   const total        = subtotalBase + itbis;
+  const isQuote      = data.kind === "cotizacion";
+  const docTitle     = isQuote ? "COTIZACIÓN" : "RECIBO";
+  const docNumber    = isQuote ? data.invoiceNumber : receiptNumber(data.invoiceNumber);
+  const manualNcf    = declaredNcf(data.ncf);
   const totalProfit  = data.items.reduce((s, i) => s + i.quantity * (i.unitPrice - i.unitCost), 0);
   const margin       = subtotalBase > 0 ? (totalProfit / subtotalBase * 100).toFixed(1) : "0";
 
   const psMeta  = PAYMENT_META[data.paymentStatus];
-  const ncfType = data.ncf?.slice(0, 3) ?? "B02";
-  const ncfLabel = NCF_LABELS[ncfType] ?? data.ncf ?? "B02 – Consumidor Final";
+  const ncfLabel = manualNcf ? (NCF_LABELS[manualNcf.slice(0, 3)] ?? manualNcf) : "";
 
   function buildHtml() {
     const rows = data.items.map((item) => {
@@ -78,10 +88,10 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
       const lineItbis = withTax ? +(lineTotal / 1.18 * 0.18).toFixed(2) : 0;
       return `
         <tr>
-          <td>${item.name}<br/><span class="sku">${item.sku}</span></td>
+          <td>${esc(item.name)}<br/><span class="sku">${esc(item.sku)}</span></td>
           <td class="center">${item.quantity}</td>
           <td class="right">${fmtCurrency(item.unitPrice)}</td>
-          ${withTax ? `<td class="right">${fmtCurrency(lineItbis)}</td>` : ""}
+          ${withTax && !isQuote ? `<td class="right">${fmtCurrency(lineItbis)}</td>` : ""}
           <td class="right bold">${fmtCurrency(lineTotal)}</td>
         </tr>`;
     }).join("");
@@ -90,7 +100,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
 <html lang="es">
 <head>
   <meta charset="UTF-8"/>
-  <title>Factura ${data.invoiceNumber}</title>
+  <title>${docTitle} ${esc(docNumber)}</title>
   <style>
     *{box-sizing:border-box;margin:0;padding:0}
     body{font-family:'Segoe UI',Arial,sans-serif;font-size:12px;color:#1e293b;background:#fff;padding:32px}
@@ -104,6 +114,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
     .inv-box .title{font-size:24px;font-weight:900;color:#1e293b;letter-spacing:2px}
     .inv-box .num{font-size:14px;font-weight:700;color:#4f46e5;margin-top:2px}
     .inv-box .meta{font-size:10px;color:#94a3b8;margin-top:4px;line-height:1.6}
+    .nofiscal{border:1.5px dashed #b45309;background:#fffbeb;color:#92400e;border-radius:6px;padding:7px 12px;margin-bottom:14px;font-size:11px;font-weight:700;text-align:center;letter-spacing:.04em;text-transform:uppercase}
     .badge{display:inline-block;padding:3px 10px;border-radius:20px;font-size:10px;font-weight:700;margin-top:6px;background:${psMeta.printColor}22;color:${psMeta.printColor};border:1px solid ${psMeta.printColor}44}
     /* ── NCF Box ── */
     .ncf-bar{background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid #4f46e5;border-radius:4px;padding:8px 14px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;font-size:11px}
@@ -141,48 +152,49 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
   <!-- Header -->
   <div class="header">
     <div class="company">
-      ${data.companyLogoUrl ? `<img class="logo" src="${data.companyLogoUrl}" alt=""/>` : ""}
+      ${data.companyLogoUrl ? `<img class="logo" src="${esc(data.companyLogoUrl)}" alt=""/>` : ""}
       <div>
-        <h1>${data.companyName || "Mi Empresa"}</h1>
-        ${data.companyRif ? `<p><b>RNC:</b> ${data.companyRif}</p>` : ""}
-        ${data.companyAddress ? `<p>${data.companyAddress}</p>` : ""}
-        ${data.companyPhone ? `<p>Tel: ${data.companyPhone}</p>` : ""}
-        ${data.companyEmail ? `<p>${data.companyEmail}</p>` : ""}
+        <h1>${esc(data.companyName || "Mi Empresa")}</h1>
+        ${data.companyRif ? `<p><b>RNC:</b> ${esc(data.companyRif)}</p>` : ""}
+        ${data.companyAddress ? `<p>${esc(data.companyAddress)}</p>` : ""}
+        ${data.companyPhone ? `<p>Tel: ${esc(data.companyPhone)}</p>` : ""}
+        ${data.companyEmail ? `<p>${esc(data.companyEmail)}</p>` : ""}
       </div>
     </div>
     <div class="inv-box">
-      <div class="title">FACTURA</div>
-      <div class="num">${data.invoiceNumber}</div>
+      <div class="title">${docTitle}</div>
+      <div class="num">${esc(docNumber)}</div>
       <div class="meta">
         Fecha: ${fmtDateLong(data.date)}<br/>
         ${data.dueDate ? `Vence: ${fmtDateShort(data.dueDate)}<br/>` : ""}
-        ${data.route ? `Ruta: ${data.route}${data.zone ? " · " + data.zone : ""}` : ""}
+        ${data.route ? `Ruta: ${esc(data.route)}${data.zone ? " · " + esc(data.zone) : ""}` : ""}
       </div>
-      <div class="badge">${psMeta.label}</div>
+      ${isQuote ? "" : `<div class="badge">${psMeta.label}</div>`}
     </div>
   </div>
 
-  <!-- NCF -->
-  <div class="ncf-bar">
-    <span class="ncf-label">Comprobante Fiscal (NCF)</span>
-    <span class="ncf-val">${data.ncf ?? "—"}&nbsp;&nbsp;|&nbsp;&nbsp;${ncfLabel}</span>
-  </div>
+  <div class="nofiscal">${NON_FISCAL_NOTICE}</div>
+
+  ${manualNcf ? `<div class="ncf-bar">
+    <span class="ncf-label">NCF indicado manualmente (no verificado por el sistema)</span>
+    <span class="ncf-val">${esc(manualNcf)}&nbsp;&nbsp;|&nbsp;&nbsp;${esc(ncfLabel)}</span>
+  </div>` : ""}
 
   <!-- Info -->
   <div class="info">
     <div class="box">
       <div class="lbl">Datos del cliente</div>
-      <p class="main">${data.client || "—"}</p>
-      ${data.clientRnc ? `<p><b>RNC/Céd:</b> ${data.clientRnc}</p>` : ""}
-      ${data.clientAddress ? `<p>${data.clientAddress}</p>` : ""}
-      ${data.clientPhone ? `<p>Tel: ${data.clientPhone}</p>` : ""}
-      ${data.clientEmail ? `<p>${data.clientEmail}</p>` : ""}
+      <p class="main">${esc(data.client || "—")}</p>
+      ${data.clientRnc ? `<p><b>RNC/Céd:</b> ${esc(data.clientRnc)}</p>` : ""}
+      ${data.clientAddress ? `<p>${esc(data.clientAddress)}</p>` : ""}
+      ${data.clientPhone ? `<p>Tel: ${esc(data.clientPhone)}</p>` : ""}
+      ${data.clientEmail ? `<p>${esc(data.clientEmail)}</p>` : ""}
     </div>
     <div class="box">
-      <div class="lbl">Condición de pago</div>
-      <p class="main">${psMeta.label}</p>
+      <div class="lbl">${isQuote ? "Entrega" : "Condición de pago"}</div>
+      ${isQuote ? "" : `<p class="main">${psMeta.label}</p>`}
       ${data.dueDate ? `<p>Vence: ${fmtDateShort(data.dueDate)}</p>` : ""}
-      ${data.notes ? `<p style="margin-top:6px;color:#64748b">${data.notes}</p>` : ""}
+      ${data.notes ? `<p style="margin-top:6px;color:#64748b">${esc(data.notes)}</p>` : ""}
     </div>
   </div>
 
@@ -193,7 +205,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
         <th>Descripción / SKU</th>
         <th class="center">Cant.</th>
         <th class="right">Precio unit.</th>
-        ${withTax ? `<th class="right">ITBIS 18%</th>` : ""}
+        ${withTax && !isQuote ? `<th class="right">ITBIS 18%</th>` : ""}
         <th class="right">Total</th>
       </tr>
     </thead>
@@ -202,22 +214,25 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
 
   <!-- Totals -->
   <div class="totals">
-    ${withTax ? `<div class="row"><span>Subtotal (excl. ITBIS)</span><span>${fmtCurrency(subtotalExcl)}</span></div>` : `<div class="row"><span>Subtotal</span><span>${fmtCurrency(subtotalBase)}</span></div>`}
+    ${isQuote
+      ? (data.quoteSummary ?? []).map((l) => `<div class="row${l.tone === "grand" ? " grand" : ""}"><span>${esc(l.label)}</span><span>${esc(l.value)}</span></div>`).join("")
+      : `${withTax ? `<div class="row"><span>Subtotal (excl. ITBIS)</span><span>${fmtCurrency(subtotalExcl)}</span></div>` : `<div class="row"><span>Subtotal</span><span>${fmtCurrency(subtotalBase)}</span></div>`}
     ${withTax ? `<div class="row"><span>ITBIS 18%</span><span>${fmtCurrency(itbis)}</span></div>` : ""}
-    <div class="row grand"><span>TOTAL</span><span>${fmtCurrency(total)}</span></div>
+    <div class="row grand"><span>TOTAL</span><span>${fmtCurrency(total)}</span></div>`}
   </div>
 
   <!-- Conditions -->
   <div class="conditions">
-    <b>Condiciones:</b> ${psMeta.label}
-    ${data.dueDate ? ` · Fecha límite de pago: ${fmtDateShort(data.dueDate)}` : ""}
-    · Esta factura es un comprobante válido de transacción comercial.
-    ${data.notes ? `<br/><b>Notas:</b> ${data.notes}` : ""}
+    ${isQuote
+      ? `<b>Condiciones:</b> Cotización sujeta a disponibilidad y a confirmación del pedido. No constituye una venta ni un comprobante de pago.`
+      : `<b>Condiciones:</b> ${psMeta.label}${data.dueDate ? ` · Fecha límite de pago: ${fmtDateShort(data.dueDate)}` : ""}`}
+    · ${NON_FISCAL_NOTICE}; no sustituye un comprobante fiscal (NCF/e-NCF).
+    ${data.notes ? `<br/><b>Notas:</b> ${esc(data.notes)}` : ""}
   </div>
 
   <!-- Footer -->
   <div class="footer">
-    <p>${data.companyName || "Mi Empresa"} · Documento generado el ${fmtDateLong(new Date())}</p>
+    <p>${esc(data.companyName || "Mi Empresa")} · Documento generado el ${fmtDateLong(new Date())}</p>
     <p style="margin-top:3px">Gracias por su preferencia</p>
   </div>
 
@@ -245,15 +260,17 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
               <FileText size={15} className="text-white" />
             </div>
             <div>
-              <p className="font-bold text-slate-900 text-sm dark:text-slate-100">{data.invoiceNumber}</p>
-              {data.ncf && <p className="text-xs text-slate-400 font-mono dark:text-slate-400">{data.ncf}</p>}
+              <p className="font-bold text-slate-900 text-sm dark:text-slate-100">{docNumber}</p>
+              <p className="text-xs text-amber-600 dark:text-amber-400">Documento no fiscal</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none px-2 dark:text-slate-400">
-              <input type="checkbox" checked={withTax} onChange={(e) => setWithTax(e.target.checked)} className="rounded accent-indigo-600" />
-              ITBIS 18%
-            </label>
+            {!isQuote && (
+              <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none px-2 dark:text-slate-400">
+                <input type="checkbox" checked={withTax} onChange={(e) => setWithTax(e.target.checked)} className="rounded accent-indigo-600" />
+                ITBIS 18%
+              </label>
+            )}
             <button onClick={openPrint}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 text-white text-xs font-semibold rounded-xl hover:bg-slate-700 transition">
               <Printer size={13} /> Imprimir
@@ -291,22 +308,28 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
                 </div>
               </div>
               <div className="text-right">
-                <p className="text-2xl font-black text-slate-900 tracking-widest dark:text-slate-100">FACTURA</p>
-                <p className="text-sm font-bold text-indigo-600 mt-0.5">{data.invoiceNumber}</p>
+                <p className="text-2xl font-black text-slate-900 tracking-widest dark:text-slate-100">{docTitle}</p>
+                <p className="text-sm font-bold text-indigo-600 mt-0.5">{docNumber}</p>
                 <p className="text-xs text-slate-400 mt-1 dark:text-slate-400">{fmtDateLong(data.date)}</p>
                 {data.dueDate && <p className="text-xs text-slate-400 dark:text-slate-400">Vence: {fmtDateShort(data.dueDate)}</p>}
-                <span className={`mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border ${psMeta.color}`}>
-                  {psMeta.icon} {psMeta.label}
-                </span>
+                {!isQuote && (
+                  <span className={`mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border ${psMeta.color}`}>
+                    {psMeta.icon} {psMeta.label}
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* NCF bar */}
-            {data.ncf && (
+            <div className="border-2 border-dashed border-amber-600 bg-amber-50 text-amber-800 rounded-lg px-4 py-2 mb-5 text-center text-xs font-bold uppercase tracking-wide dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/50">
+              {NON_FISCAL_NOTICE}
+            </div>
+
+            {/* NCF indicado a mano */}
+            {manualNcf && (
               <div className="flex items-center justify-between bg-indigo-50 border border-indigo-100 border-l-4 border-l-indigo-600 rounded-lg px-4 py-2.5 mb-5 dark:bg-indigo-500/15 dark:border-indigo-500/30">
-                <span className="text-xs text-slate-500 font-medium dark:text-slate-400">Comprobante Fiscal (NCF)</span>
+                <span className="text-xs text-slate-500 font-medium dark:text-slate-400">NCF indicado manualmente (no verificado)</span>
                 <span className="font-mono text-sm font-bold text-indigo-700 tracking-wider dark:text-indigo-300">
-                  {data.ncf}
+                  {manualNcf}
                   <span className="ml-2 text-xs font-normal text-indigo-400 dark:text-indigo-300">· {ncfLabel}</span>
                 </span>
               </div>
@@ -328,10 +351,12 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
                 )}
               </div>
               <div className="bg-slate-50 rounded-xl border border-slate-100 p-3.5 dark:bg-slate-700/40 dark:border-slate-700">
-                <p className="text-xs text-slate-400 uppercase tracking-wide font-semibold mb-2 dark:text-slate-400">Condición de pago</p>
-                <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border ${psMeta.color}`}>
-                  {psMeta.icon} {psMeta.label}
-                </span>
+                <p className="text-xs text-slate-400 uppercase tracking-wide font-semibold mb-2 dark:text-slate-400">{isQuote ? "Entrega" : "Condición de pago"}</p>
+                {!isQuote && (
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border ${psMeta.color}`}>
+                    {psMeta.icon} {psMeta.label}
+                  </span>
+                )}
                 {data.dueDate && <p className="text-xs text-slate-500 mt-2 dark:text-slate-400">Fecha límite: {fmtDateShort(data.dueDate)}</p>}
                 {data.notes && <p className="text-xs text-slate-400 mt-2 italic dark:text-slate-400">"{data.notes}"</p>}
               </div>
@@ -346,7 +371,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
                     <th className="text-left py-2.5 px-3 font-semibold">Descripción</th>
                     <th className="text-center py-2.5 px-3 font-semibold">Cant.</th>
                     <th className="text-right py-2.5 px-3 font-semibold">Precio u.</th>
-                    {withTax && <th className="text-right py-2.5 px-3 font-semibold">ITBIS 18%</th>}
+                    {withTax && !isQuote && <th className="text-right py-2.5 px-3 font-semibold">ITBIS 18%</th>}
                     <th className="text-right py-2.5 px-3 font-semibold">Total</th>
                   </tr>
                 </thead>
@@ -362,7 +387,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
                         </td>
                         <td className="py-2.5 px-3 text-center">{item.quantity}</td>
                         <td className="py-2.5 px-3 text-right">{fmtCurrency(item.unitPrice)}</td>
-                        {withTax && <td className="py-2.5 px-3 text-right text-amber-600 dark:text-amber-400">{fmtCurrency(lineItbis)}</td>}
+                        {withTax && !isQuote && <td className="py-2.5 px-3 text-right text-amber-600 dark:text-amber-400">{fmtCurrency(lineItbis)}</td>}
                         <td className="py-2.5 px-3 text-right font-semibold">{fmtCurrency(lineTotal)}</td>
                       </tr>
                     );
@@ -374,7 +399,14 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
 
             {/* Totals */}
             <div className="flex flex-col items-end gap-1.5 mb-5">
-              {withTax ? (
+              {isQuote ? (
+                (data.quoteSummary ?? []).map((l, i) => (
+                  <div key={i} className={`flex gap-12 text-sm w-64 justify-between ${l.tone === "grand" ? "font-black text-base border-t-2 border-slate-200 pt-2 mt-1 text-indigo-600 dark:border-slate-700" : l.tone === "discount" ? "text-emerald-600 dark:text-emerald-400" : "text-slate-500 dark:text-slate-400"}`}>
+                    <span>{l.label}</span>
+                    <span className="font-semibold">{l.value}</span>
+                  </div>
+                ))
+              ) : withTax ? (
                 <>
                   <div className="flex gap-12 text-sm text-slate-500 w-64 justify-between dark:text-slate-400">
                     <span>Subtotal (excl. ITBIS)</span>
@@ -391,17 +423,19 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
                   <span className="font-semibold text-slate-800 dark:text-slate-100">{fmtCurrency(subtotalBase)}</span>
                 </div>
               )}
-              <div className="flex gap-12 font-black text-base border-t-2 border-slate-200 pt-2 mt-1 w-64 justify-between text-indigo-600 dark:border-slate-700">
-                <span>TOTAL</span>
-                <span>{fmtCurrency(total)}</span>
-              </div>
+              {!isQuote && (
+                <div className="flex gap-12 font-black text-base border-t-2 border-slate-200 pt-2 mt-1 w-64 justify-between text-indigo-600 dark:border-slate-700">
+                  <span>TOTAL</span>
+                  <span>{fmtCurrency(total)}</span>
+                </div>
+              )}
             </div>
 
             {/* Internal margin note — screen only */}
-            <div className="bg-emerald-50 border border-emerald-100 rounded-xl px-4 py-2.5 flex items-center justify-between text-xs text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300">
+            {!isQuote && <div className="bg-emerald-50 border border-emerald-100 rounded-xl px-4 py-2.5 flex items-center justify-between text-xs text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300">
               <span className="font-medium">Ganancia estimada (solo visible internamente)</span>
               <span className="font-bold">{fmtCurrency(totalProfit)} · {margin}% margen</span>
-            </div>
+            </div>}
           </div>
         </div>
       </div>

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import {
   Inbox, X, MessageCircle, Phone, Package, Truck, Store, Clock, CheckCircle2, AlertTriangle,
-  Send, RefreshCw, Contact,
+  Send, RefreshCw, Contact, Printer,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRole } from "@/hooks/useRole";
@@ -19,6 +19,9 @@ import { buildWhatsappLink, buildQuoteMessage, buildConfirmationMessage } from "
 import { fmtRD, toCents } from "@/lib/money";
 import { fmtDatetime } from "@/lib/utils";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { InvoiceModal, type InvoiceData } from "@/components/ui/InvoiceModal";
+import { resolveInvoiceCompanyInfo } from "@/lib/companyIdentity";
+import { quoteDocNumber } from "@/lib/commercialDocs";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { TableSkeleton } from "@/components/ui/TableSkeleton";
 import type { CatalogQuote, CatalogQuoteStatus, WhatsappNotificationJob } from "@/types";
@@ -213,6 +216,43 @@ function QuoteDetail({ quote, settings, workspaceId, by, isAdmin, idToken, onClo
   const [advanceMethod, setAdvanceMethod] = useState("");
   const [notifJob, setNotifJob] = useState<WhatsappNotificationJob | null>(null);
   const [retryingNotif, setRetryingNotif] = useState(false);
+  const { profile } = useAuth();
+  const [quoteDoc, setQuoteDoc] = useState<InvoiceData | null>(null);
+
+  // Cotización imprimible: documento interno NO fiscal, derivado de los datos
+  // ya guardados de la solicitud (no escribe nada, así reabrirla no duplica).
+  async function openQuoteDocument() {
+    const company = await resolveInvoiceCompanyInfo(profile);
+    const summary: NonNullable<InvoiceData["quoteSummary"]> = [
+      { label: "Subtotal", value: fmtRD(quote.subtotalCents) },
+    ];
+    if (quote.discountCents > 0) summary.push({ label: `Descuento (${quote.discountPct}%)`, value: `-${fmtRD(quote.discountCents)}`, tone: "discount" });
+    summary.push({ label: "Total productos", value: fmtRD(quote.productsTotalCents) });
+    summary.push({ label: "Envío", value: quote.shippingCents !== undefined ? fmtRD(quote.shippingCents) : "Por cotizar" });
+    summary.push(quote.totalCents !== undefined
+      ? { label: "TOTAL", value: fmtRD(quote.totalCents), tone: "grand" }
+      : { label: "TOTAL", value: "Por confirmar (falta cotizar el envío)", tone: "grand" });
+    if (quote.requiresAdvance) summary.push({ label: `Anticipo requerido (${quote.advancePct}%)`, value: fmtRD(quote.advanceAmountCents ?? 0) });
+    if (quote.balanceDueCents !== undefined) summary.push({ label: "Saldo", value: fmtRD(quote.balanceDueCents) });
+    setQuoteDoc({
+      kind: "cotizacion",
+      invoiceNumber: quoteDocNumber(quote),
+      date: quote.createdAt.toDate(),
+      client: quote.customerName,
+      clientPhone: quote.customerPhone,
+      clientAddress: quote.deliveryMethod === "retiro" ? "Retiro en el negocio" : [quote.zone, quote.address].filter(Boolean).join(" · "),
+      notes: [quote.leadTimeNote, quote.customerNote].filter(Boolean).join(" — "),
+      route: "", zone: "",
+      paymentStatus: "pendiente",
+      items: quote.items.map((it) => ({
+        name: `${it.productName}${it.variantLabel ? ` (${it.variantLabel})` : ""}${it.isBackorder ? " · por encargo" : ""}`,
+        sku: it.sku, category: it.category, quantity: it.quantity,
+        unitPrice: it.unitPriceCents / 100, unitCost: 0,
+      })),
+      quoteSummary: summary,
+      ...company,
+    });
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -258,6 +298,7 @@ function QuoteDetail({ quote, settings, workspaceId, by, isAdmin, idToken, onClo
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center px-4">
+      {quoteDoc && <InvoiceModal data={quoteDoc} onClose={() => setQuoteDoc(null)} />}
       <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
       <div className="relative bg-white rounded-t-2xl sm:rounded-2xl shadow-xl w-full max-w-lg p-6 z-10 max-h-[90vh] overflow-y-auto dark:bg-slate-800">
         <div className="flex items-center justify-between mb-4">
@@ -325,6 +366,12 @@ function QuoteDetail({ quote, settings, workspaceId, by, isAdmin, idToken, onClo
 
         {/* Acciones según estado */}
         <div className="space-y-3">
+          {quote.status !== "cancelada" && (
+            <button onClick={openQuoteDocument}
+              className="flex items-center justify-center gap-2 w-full py-2 border border-slate-200 text-slate-700 text-sm font-semibold rounded-lg hover:bg-slate-50 transition dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-700/40">
+              <Printer size={15} /> Ver / imprimir cotización (no fiscal)
+            </button>
+          )}
           {(quote.status === "recibida" || quote.status === "preparada") && (
             <div className="bg-slate-50 dark:bg-slate-700/40 rounded-xl p-3 space-y-2">
               <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">Envío (RD$, dejar vacío = "por cotizar")</p>
