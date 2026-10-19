@@ -32,16 +32,16 @@ describe("commercialDocs", () => {
     expect(declaredNcf("")).toBeUndefined();
   });
   it("el número de recibo es estable y distinto de un NCF", () => {
-    expect(receiptNumber("FAC-261015-AB12")).toBe("REC-261015-AB12");
+    expect(receiptNumber("FAC-261015-AB12")).toBe("VTA-261015-AB12");
     expect(receiptNumber("FAC-261015-AB12")).toBe(receiptNumber("FAC-261015-AB12"));
   });
 });
 
 describe("InvoiceModal como documento no fiscal", () => {
-  it("recibo: título REC-, aviso no fiscal y oculta un NCF fabricado por el sistema", () => {
+  it("recibo pagado: título RECIBO y número VTA-, aviso no fiscal y oculta un NCF fabricado por el sistema", () => {
     render(<InvoiceModal data={{ ...base, ncf: "B02261015ABCD1234" }} onClose={() => {}} />);
     expect(screen.getAllByText("RECIBO").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("REC-261015-AB12").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("VTA-261015-AB12").length).toBeGreaterThan(0);
     expect(screen.getAllByText(/No es un comprobante fiscal/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/B02261015ABCD1234/)).toBeNull();
     expect(screen.queryByText(/FACTURA/)).toBeNull();
@@ -60,7 +60,7 @@ describe("InvoiceModal como documento no fiscal", () => {
     expect(html).toContain("&lt;img src=x");
     expect(html).toContain("Documento comercial interno");
     expect(html).not.toMatch(/comprobante válido/);
-    expect(html).toContain("<title>RECIBO REC-261015-AB12</title>");
+    expect(html).toContain("<title>RECIBO VTA-261015-AB12</title>");
   });
 
   it("cotización: usa el resumen del catálogo, sin ITBIS, sin estado de pago ni margen", () => {

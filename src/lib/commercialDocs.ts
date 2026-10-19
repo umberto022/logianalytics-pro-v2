@@ -20,9 +20,14 @@ export function declaredNcf(ncf?: string | null): string | undefined {
   return v;
 }
 
-/** Número interno de recibo. Reusa el sufijo del número guardado de la venta (FAC-AAMMDD-XXXX → REC-AAMMDD-XXXX). */
+/**
+ * Número interno del comprobante de venta. Reusa el sufijo del número guardado
+ * (FAC-AAMMDD-XXXX → VTA-AAMMDD-XXXX). El prefijo es neutro a propósito: el
+ * mismo documento se titula "Recibo" si la venta está pagada y "Comprobante de
+ * venta" si queda saldo, y el número no debe cambiar al marcarla como pagada.
+ */
 export function receiptNumber(storedInvoiceNumber: string): string {
-  return storedInvoiceNumber.replace(/^FAC-/, "REC-");
+  return storedInvoiceNumber.replace(/^FAC-/, "VTA-");
 }
 
 /** Número interno de cotización: la referencia corta de la solicitud + la revisión vigente. */

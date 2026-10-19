@@ -73,7 +73,9 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
   const subtotalExcl = withTax ? +(subtotalBase / 1.18).toFixed(2) : subtotalBase;
   const total        = subtotalBase + itbis;
   const isQuote      = data.kind === "cotizacion";
-  const docTitle     = isQuote ? "COTIZACIÓN" : "RECIBO";
+  // "Recibo" solo cuando la venta está marcada como pagada; si queda saldo, es un comprobante de venta con el saldo a la vista.
+  const isPaid       = !isQuote && data.paymentStatus === "pagado";
+  const docTitle     = isQuote ? "COTIZACIÓN" : isPaid ? "RECIBO" : "COMPROBANTE DE VENTA";
   const docNumber    = isQuote ? data.invoiceNumber : receiptNumber(data.invoiceNumber);
   const manualNcf    = declaredNcf(data.ncf);
   const totalProfit  = data.items.reduce((s, i) => s + i.quantity * (i.unitPrice - i.unitCost), 0);
@@ -218,7 +220,8 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
       ? (data.quoteSummary ?? []).map((l) => `<div class="row${l.tone === "grand" ? " grand" : ""}"><span>${esc(l.label)}</span><span>${esc(l.value)}</span></div>`).join("")
       : `${withTax ? `<div class="row"><span>Subtotal (excl. ITBIS)</span><span>${fmtCurrency(subtotalExcl)}</span></div>` : `<div class="row"><span>Subtotal</span><span>${fmtCurrency(subtotalBase)}</span></div>`}
     ${withTax ? `<div class="row"><span>ITBIS 18%</span><span>${fmtCurrency(itbis)}</span></div>` : ""}
-    <div class="row grand"><span>TOTAL</span><span>${fmtCurrency(total)}</span></div>`}
+    <div class="row grand"><span>${isPaid ? "TOTAL" : "TOTAL DE LA VENTA"}</span><span>${fmtCurrency(total)}</span></div>
+    ${isPaid ? "" : `<div class="row" style="color:#b45309;font-weight:800"><span>SALDO PENDIENTE DE PAGO</span><span>${fmtCurrency(total)}</span></div>`}`}
   </div>
 
   <!-- Conditions -->
@@ -425,7 +428,13 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
               )}
               {!isQuote && (
                 <div className="flex gap-12 font-black text-base border-t-2 border-slate-200 pt-2 mt-1 w-64 justify-between text-indigo-600 dark:border-slate-700">
-                  <span>TOTAL</span>
+                  <span>{isPaid ? "TOTAL" : "TOTAL DE LA VENTA"}</span>
+                  <span>{fmtCurrency(total)}</span>
+                </div>
+              )}
+              {!isQuote && !isPaid && (
+                <div className="flex gap-12 font-extrabold text-sm w-64 justify-between text-amber-700 dark:text-amber-300">
+                  <span>SALDO PENDIENTE DE PAGO</span>
                   <span>{fmtCurrency(total)}</span>
                 </div>
               )}
