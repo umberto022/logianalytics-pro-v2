@@ -238,12 +238,12 @@ function QuoteDetail({ quote, settings, workspaceId, by, isAdmin, idToken, onClo
       kind: "cotizacion",
       invoiceNumber: quoteDocNumber(quote),
       date: quote.createdAt.toDate(),
+      dateLabel: "Solicitud creada",
       client: quote.customerName,
       clientPhone: quote.customerPhone,
       clientAddress: quote.deliveryMethod === "retiro" ? "Retiro en el negocio" : [quote.zone, quote.address].filter(Boolean).join(" · "),
       notes: [quote.leadTimeNote, quote.customerNote].filter(Boolean).join(" — "),
       route: "", zone: "",
-      paymentStatus: "pendiente",
       items: quote.items.map((it) => ({
         name: `${it.productName}${it.variantLabel ? ` (${it.variantLabel})` : ""}${it.isBackorder ? " · por encargo" : ""}`,
         sku: it.sku, category: it.category, quantity: it.quantity,

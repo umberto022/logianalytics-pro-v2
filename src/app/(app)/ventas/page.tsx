@@ -22,7 +22,7 @@ import { useInventory, useInvalidateInventory } from "@/hooks/useInventory";
 import { useSales, useInvalidateSales } from "@/hooks/useSales";
 import { useCustomers } from "@/hooks/useCustomers";
 import {
-  registerSaleOrder, computeSummary, computeDailyStats,
+  registerSaleOrder, newSaleOperationId, computeSummary, computeDailyStats,
   computeByProduct, computeByClient,
 } from "@/lib/firestore/sales";
 import { fmtCurrency, fmt, fmtDate } from "@/lib/utils";
@@ -731,6 +731,9 @@ export default function VentasPage() {
 
   // Invoice modal
   const [invoice, setInvoice] = useState<InvoiceData | null>(null);
+  // Identidad estable de la venta en curso: se conserva si el guardado falla o se reintenta, y se renueva solo tras registrarla.
+  const operationIdRef = useRef<string | null>(null);
+  const submittingRef  = useRef(false);
 
   // History filters
   const [histPayFilter,  setHistPayFilter]  = useState<PaymentStatus | "all">("all");
@@ -779,7 +782,7 @@ export default function VentasPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!user) return;
+    if (!user || submittingRef.current) return;
     if (cart.length === 0) { toast.error("Agrega al menos un producto al carrito"); return; }
 
     const validation = saleSchema.pick({ route: true, client: true, zone: true }).safeParse({ route, client, zone });
@@ -788,23 +791,28 @@ export default function VentasPage() {
       return;
     }
     setFormErrors({});
+    submittingRef.current = true;
     setSaving(true);
+    operationIdRef.current ??= newSaleOperationId();
     const cartSnapshot = [...cart];
     const formSnapshot = { route, zone, client, clientRnc, clientAddress, clientPhone, clientEmail, notes, ncf, saleDate, paymentStatus, dueDate };
     const r = await registerSaleOrder(workspaceId, {
+      operationId: operationIdRef.current,
       items: cart.map((c) => ({ inventoryId: c.inventoryId, quantity: c.quantity, unitPrice: c.unitPrice })),
       route, zone, client, clientRnc, clientAddress, clientPhone, clientEmail, notes, ncf,
       saleDate: new Date(saleDate),
       paymentStatus,
       dueDate: dueDate ? new Date(dueDate) : undefined,
     });
+    submittingRef.current = false;
     setSaving(false);
     if (r.ok) {
+      operationIdRef.current = null; // la próxima venta es una operación nueva
       toast.success(r.message);
       // Build invoice data before clearing cart
       const companyInfo = await resolveInvoiceCompanyInfo(profile);
       setInvoice({
-        invoiceNumber:  r.invoiceNumber ?? `FAC-${Date.now()}`,
+        invoiceNumber:  r.invoiceNumber,
         ncf:            r.ncf,
         date:           new Date(formSnapshot.saleDate),
         client:         formSnapshot.client,
@@ -831,6 +839,8 @@ export default function VentasPage() {
       invalidateInventory();
       invalidateSales();
     } else {
+      // Si la operación se reutilizó con datos distintos, esa identidad ya no sirve: la próxima será nueva.
+      if (r.code === "operation_mismatch") operationIdRef.current = null;
       toast.error(r.message);
     }
   }
@@ -863,7 +873,7 @@ export default function VentasPage() {
       notes:          sale.notes,
       route:          sale.route,
       zone:           sale.zone,
-      paymentStatus:  sale.paymentStatus ?? "pagado",
+      paymentStatus:  sale.paymentStatus, // sin estado guardado => el documento dice "no registrado", no "pagado"
       dueDate:        sale.dueDate?.toDate(),
       items: orderItems.map((s) => ({
         name: s.productName, sku: s.sku, category: s.category,

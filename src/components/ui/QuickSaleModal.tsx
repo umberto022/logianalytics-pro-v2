@@ -1,13 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { X, Zap, ShoppingCart } from "lucide-react";
 import toast from "react-hot-toast";
 import { format } from "date-fns";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRole } from "@/hooks/useRole";
 import { listInventory } from "@/lib/firestore/inventory";
-import { registerSale } from "@/lib/firestore/sales";
+import { registerSale, newSaleOperationId } from "@/lib/firestore/sales";
 import { fmtCurrency, fmt } from "@/lib/utils";
 import type { InventoryItem } from "@/types";
 
@@ -22,6 +22,8 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
   const { workspaceId } = useRole();
   const [items,  setItems]  = useState<InventoryItem[]>([]);
   const [saving, setSaving] = useState(false);
+  const operationIdRef = useRef<string | null>(null);
+  const submittingRef  = useRef(false);
   const [form,   setForm]   = useState({
     inventoryId: "", quantity: 1, unitPrice: 0,
     route: "", client: "", saleDate: format(new Date(), "yyyy-MM-dd"),
@@ -54,14 +56,17 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.inventoryId || !user) return;
+    if (!form.inventoryId || !user || submittingRef.current) return;
     if (form.quantity < 1) { toast.error("La cantidad debe ser al menos 1"); return; }
     if (form.unitPrice <= 0) { toast.error("El precio debe ser mayor a 0"); return; }
     if (selected && form.quantity > selected.currentStock) {
       toast.error(`Stock insuficiente (disponible: ${selected.currentStock})`); return;
     }
+    submittingRef.current = true;
     setSaving(true);
+    operationIdRef.current ??= newSaleOperationId();
     const r = await registerSale(workspaceId, {
+      operationId: operationIdRef.current,
       inventoryId: form.inventoryId,
       quantity: form.quantity,
       unitPrice: form.unitPrice,
@@ -70,13 +75,16 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
       client: form.client,
       saleDate: new Date(form.saleDate),
     });
+    submittingRef.current = false;
     setSaving(false);
     if (r.ok) {
+      operationIdRef.current = null;
       toast.success(r.message);
       setForm((p) => ({ ...p, quantity: 1, route: "", client: "" }));
       onSuccess?.();
       onClose();
     } else {
+      if (r.code === "operation_mismatch") operationIdRef.current = null;
       toast.error(r.message);
     }
   }

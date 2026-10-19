@@ -1,6 +1,7 @@
 import {
   collection, doc, addDoc, getDocs, query, orderBy, where, limit,
-  Timestamp, updateDoc, getDoc, writeBatch,
+  Timestamp, updateDoc, runTransaction,
+  type DocumentSnapshot, type DocumentData,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import type {
@@ -14,9 +15,53 @@ const invItemDoc = (uid: string, itemId: string) =>
 const movCol = (uid: string) =>
   collection(db, "inventoryMovements", uid, "records");
 
+// ─── Registro de ventas: transaccional e idempotente ─────────────────────────
+//
+// Cada intento de venta lleva un `operationId` estable (lo crea la pantalla una
+// vez y lo conserva en los reintentos). Los documentos de la venta usan ids
+// DETERMINISTAS derivados de él, así que dentro de la transacción basta leer el
+// primero para saber si esa operación ya se registró: si existe, se devuelve la
+// venta ya creada y NO se toca el inventario. No se deduce nada por
+// cliente/importe/productos: dos ventas legítimas idénticas tienen operationId
+// distinto y se registran las dos.
+//
+// Límite: esto NO impide que dos pestañas generen dos operaciones
+// independientes (cada una tiene su propio operationId).
+
+export class SaleError extends Error {
+  constructor(message: string, public code: "operation_mismatch" | "insufficient_stock" | "not_found") {
+    super(message);
+  }
+}
+
+export function newSaleOperationId(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  return `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** Huella corta del contenido de una operación: detecta reusar un operationId con datos distintos (no es una regla de duplicados). */
+function operationHash(payload: unknown): string {
+  const str = JSON.stringify(payload);
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+  return `${(h >>> 0).toString(36)}-${str.length.toString(36)}`;
+}
+
+const MISMATCH_MSG =
+  "Esta operación ya se registró con otros datos. Revisa el historial de ventas antes de volver a intentarlo.";
+
+type SaleFailure = { ok: false; message: string; code?: SaleError["code"] };
+
+function toFailure(e: unknown): SaleFailure {
+  if (e instanceof SaleError) return { ok: false, message: e.message, code: e.code };
+  return { ok: false, message: e instanceof Error ? e.message : "Error desconocido" };
+}
+
 export async function registerSale(
   uid: string,
   params: {
+    operationId: string;
     inventoryId: string;
     quantity: number;
     unitPrice: number;
@@ -25,72 +70,65 @@ export async function registerSale(
     client: string;
     saleDate: Date;
   }
-): Promise<{ ok: boolean; message: string }> {
+): Promise<{ ok: true; message: string; alreadyRegistered?: boolean } | SaleFailure> {
   try {
     const itemRef = invItemDoc(uid, params.inventoryId);
-    const itemSnap = await getDoc(itemRef);
-    if (!itemSnap.exists()) return { ok: false, message: "Producto no encontrado" };
-
-    const item = itemSnap.data();
-    const { sku, name, category, unitCost, currentStock } = item;
-
-    if (currentStock < params.quantity)
-      return {
-        ok: false,
-        message: `Stock insuficiente: disponible ${currentStock}, solicitado ${params.quantity}`,
-      };
-
-    const totalRevenue = params.quantity * params.unitPrice;
-    const totalCost    = params.quantity * unitCost;
-    const profit       = totalRevenue - totalCost;
-    const now          = Timestamp.now();
-    const saleTs       = Timestamp.fromDate(params.saleDate);
-
-    const batch = writeBatch(db);
-
-    // Record the sale
-    const saleRef = doc(salesCol(uid));
-    batch.set(saleRef, {
-      inventoryId:  params.inventoryId,
-      sku,
-      productName:  name,
-      category,
-      quantity:     params.quantity,
-      unitPrice:    params.unitPrice,
-      unitCost,
-      route:        params.route,
-      zone:         params.zone,
-      client:       params.client,
-      saleDate:     saleTs,
-      totalRevenue,
-      totalCost,
-      profit,
+    const saleRef = doc(salesCol(uid), params.operationId);
+    const movRef  = doc(movCol(uid), `${params.operationId}_m`);
+    const hash = operationHash({
+      i: params.inventoryId, q: params.quantity, p: params.unitPrice,
+      r: params.route, z: params.zone, c: params.client, d: params.saleDate.getTime(),
     });
 
-    // Deduct inventory
-    batch.update(itemRef, {
-      currentStock: Math.max(0, currentStock - params.quantity),
-      updatedAt: now,
-    });
+    return await runTransaction(db, async (tx) => {
+      const existing = await tx.get(saleRef);
+      if (existing.exists()) {
+        if (existing.data().operationHash !== hash) throw new SaleError(MISMATCH_MSG, "operation_mismatch");
+        return { ok: true as const, alreadyRegistered: true, message: "Esta venta ya estaba registrada: no se descontó inventario otra vez." };
+      }
 
-    // Log movement
-    const movRef = doc(movCol(uid));
-    batch.set(movRef, {
-      inventoryId:  params.inventoryId,
-      sku,
-      productName:  name,
-      movementType: "sale",
-      quantity:     -params.quantity,
-      reference:    `Venta`,
-      note:         `${name} x${params.quantity} @ $${params.unitPrice}`,
-      createdAt:    now,
-    });
+      const itemSnap = await tx.get(itemRef);
+      if (!itemSnap.exists()) throw new SaleError("Producto no encontrado", "not_found");
+      const { sku, name, category, unitCost, currentStock } = itemSnap.data();
+      if (currentStock < params.quantity)
+        throw new SaleError(`Stock insuficiente: disponible ${currentStock}, solicitado ${params.quantity}`, "insufficient_stock");
 
-    await batch.commit();
-    return { ok: true, message: "Venta registrada. Inventario actualizado automáticamente." };
+      const totalRevenue = params.quantity * params.unitPrice;
+      const totalCost    = params.quantity * unitCost;
+      const now          = Timestamp.now();
+
+      tx.set(saleRef, {
+        operationHash: hash,
+        inventoryId:  params.inventoryId,
+        sku,
+        productName:  name,
+        category,
+        quantity:     params.quantity,
+        unitPrice:    params.unitPrice,
+        unitCost,
+        route:        params.route,
+        zone:         params.zone,
+        client:       params.client,
+        saleDate:     Timestamp.fromDate(params.saleDate),
+        totalRevenue,
+        totalCost,
+        profit:       totalRevenue - totalCost,
+      });
+      tx.update(itemRef, { currentStock: currentStock - params.quantity, updatedAt: now });
+      tx.set(movRef, {
+        inventoryId:  params.inventoryId,
+        sku,
+        productName:  name,
+        movementType: "sale",
+        quantity:     -params.quantity,
+        reference:    `Venta`,
+        note:         `${name} x${params.quantity} @ $${params.unitPrice}`,
+        createdAt:    now,
+      });
+      return { ok: true as const, message: "Venta registrada. Inventario actualizado automáticamente." };
+    });
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : "Error desconocido";
-    return { ok: false, message: msg };
+    return toFailure(e);
   }
 }
 
@@ -99,6 +137,8 @@ export async function registerSale(
 export async function registerSaleOrder(
   uid: string,
   params: {
+    /** Identidad estable de la operación (= saleOrderId). Conservar en los reintentos de la misma venta. */
+    operationId: string;
     items: Array<{ inventoryId: string; quantity: number; unitPrice: number }>;
     route: string;
     zone: string;
@@ -113,91 +153,122 @@ export async function registerSaleOrder(
     paymentStatus: PaymentStatus;
     dueDate?: Date;
   }
-): Promise<{ ok: boolean; message: string; saleOrderId?: string; invoiceNumber?: string; ncf?: string }> {
+): Promise<
+  | { ok: true; message: string; saleOrderId: string; invoiceNumber: string; ncf: string; alreadyRegistered?: boolean }
+  | SaleFailure
+> {
   try {
-    // Validate all items first
-    const snapshots = await Promise.all(
-      params.items.map((it) => getDoc(invItemDoc(uid, it.inventoryId)))
-    );
-    for (let i = 0; i < params.items.length; i++) {
-      const snap = snapshots[i];
-      if (!snap.exists()) return { ok: false, message: "Producto no encontrado en inventario" };
-      const { currentStock, name } = snap.data();
-      if (currentStock < params.items[i].quantity)
-        return { ok: false, message: `Stock insuficiente para "${name}": disponible ${currentStock}` };
-    }
+    if (params.items.length === 0) return { ok: false, message: "Agrega al menos un producto" };
 
-    const now         = Timestamp.now();
-    const saleTs      = Timestamp.fromDate(params.saleDate);
-    const dueDateTs   = params.dueDate ? Timestamp.fromDate(params.dueDate) : undefined;
-    const saleOrderId = doc(salesCol(uid)).id;
+    const saleOrderId = params.operationId;
+    const lineSaleRef = (i: number) => doc(salesCol(uid), `${saleOrderId}_${i}`);
+    const lineMovRef  = (i: number) => doc(movCol(uid), `${saleOrderId}_m${i}`);
+
+    const saleTs    = Timestamp.fromDate(params.saleDate);
+    const dueDateTs = params.dueDate ? Timestamp.fromDate(params.dueDate) : undefined;
 
     // Build invoice number: FAC-YYMMDD-XXXX
     const d   = params.saleDate;
     const yy  = String(d.getFullYear()).slice(2);
     const mm  = String(d.getMonth() + 1).padStart(2, "0");
     const dd  = String(d.getDate()).padStart(2, "0");
-    const sfx = saleOrderId.slice(-4).toUpperCase();
-    const invoiceNumber = `FAC-${yy}${mm}${dd}-${sfx}`;
+    const invoiceNumber = `FAC-${yy}${mm}${dd}-${saleOrderId.slice(-4).toUpperCase()}`;
 
     // El NCF solo se guarda si una persona lo escribió (campo opcional). El
     // sistema ya no fabrica números "B01/B02": no están autorizados por la DGII.
     const ncf = (params.ncf ?? "").trim();
 
-    const batch = writeBatch(db);
+    const hash = operationHash({
+      it: params.items.map((x) => [x.inventoryId, x.quantity, x.unitPrice]),
+      r: params.route, z: params.zone, c: params.client,
+      rnc: params.clientRnc ?? "", a: params.clientAddress ?? "", ph: params.clientPhone ?? "", em: params.clientEmail ?? "",
+      n: params.notes ?? "", ncf, d: params.saleDate.getTime(), ps: params.paymentStatus, due: params.dueDate?.getTime() ?? null,
+    });
 
-    for (let i = 0; i < params.items.length; i++) {
-      const { inventoryId, quantity, unitPrice } = params.items[i];
-      const snap = snapshots[i];
-      const { sku, name, category, unitCost, currentStock } = snap.data()!;
-      const totalRevenue = quantity * unitPrice;
-      const totalCost    = quantity * unitCost;
-      const profit       = totalRevenue - totalCost;
+    return await runTransaction(db, async (tx) => {
+      // 1) ¿Esta operación ya se registró? (lectura del primer documento de la venta)
+      const first = await tx.get(lineSaleRef(0));
+      if (first.exists()) {
+        const prev = first.data();
+        if (prev.operationHash !== hash) throw new SaleError(MISMATCH_MSG, "operation_mismatch");
+        return {
+          ok: true as const, alreadyRegistered: true,
+          message: "Esta venta ya estaba registrada: no se descontó inventario otra vez.",
+          saleOrderId, invoiceNumber: (prev.invoiceNumber as string) ?? invoiceNumber, ncf: (prev.ncf as string) ?? ncf,
+        };
+      }
 
-      // Sale record
-      const saleRef = doc(salesCol(uid));
-      batch.set(saleRef, {
+      // 2) Leer cada producto UNA vez (todas las lecturas antes de escribir) y validar existencias
+      //    sumando lo pedido por producto, por si el mismo aparece en más de una línea.
+      const needed = new Map<string, number>();
+      for (const it of params.items) needed.set(it.inventoryId, (needed.get(it.inventoryId) ?? 0) + it.quantity);
+      const productIds = Array.from(needed.keys());
+      const snaps = new Map<string, DocumentSnapshot<DocumentData>>();
+      await Promise.all(productIds.map(async (id) => { snaps.set(id, await tx.get(invItemDoc(uid, id))); }));
+
+      const problems: string[] = [];
+      for (const id of productIds) {
+        const snap = snaps.get(id)!;
+        if (!snap.exists()) throw new SaleError("Producto no encontrado en inventario", "not_found");
+        const { currentStock, name } = snap.data()!;
+        if (currentStock < needed.get(id)!) problems.push(`"${name}": disponible ${currentStock}, solicitado ${needed.get(id)}`);
+      }
+      if (problems.length > 0) {
+        throw new SaleError(`Stock insuficiente para ${problems.join("; ")}. No se registró ninguna venta.`, "insufficient_stock");
+      }
+
+      // 3) Escribir: ventas, descuento de inventario (una vez por producto) y movimientos
+      const now = Timestamp.now();
+      params.items.forEach((item, i) => {
+        const { inventoryId, quantity, unitPrice } = item;
+        const { sku, name, category, unitCost } = snaps.get(inventoryId)!.data()!;
+        const totalRevenue = quantity * unitPrice;
+        const totalCost    = quantity * unitCost;
+
+        tx.set(lineSaleRef(i), {
+          operationHash: hash,
+          saleOrderId, invoiceNumber, ncf,
+          inventoryId, sku,
+          productName: name,
+          category,
+          quantity, unitPrice, unitCost,
+          route: params.route, zone: params.zone,
+          client:        params.client,
+          clientRnc:     params.clientRnc     ?? "",
+          clientAddress: params.clientAddress ?? "",
+          clientPhone:   params.clientPhone   ?? "",
+          clientEmail:   params.clientEmail   ?? "",
+          notes:         params.notes         ?? "",
+          paymentStatus: params.paymentStatus,
+          ...(dueDateTs ? { dueDate: dueDateTs } : {}),
+          saleDate: saleTs,
+          totalRevenue, totalCost, profit: totalRevenue - totalCost,
+        });
+
+        tx.set(lineMovRef(i), {
+          inventoryId, sku,
+          productName: name,
+          movementType: "sale",
+          quantity: -quantity,
+          reference: `Venta ${saleOrderId.slice(-6)}`,
+          note: `${name} x${quantity} @ ${fmtCurrency(unitPrice)}`,
+          createdAt: now,
+        });
+      });
+      for (const id of productIds) {
+        const { currentStock } = snaps.get(id)!.data()!;
+        tx.update(invItemDoc(uid, id), { currentStock: currentStock - needed.get(id)!, updatedAt: now });
+      }
+
+      const total = params.items.reduce((sum, it) => sum + it.quantity * it.unitPrice, 0);
+      return {
+        ok: true as const,
+        message: `Venta registrada · ${params.items.length} producto(s) · Total ${fmtCurrency(total)}`,
         saleOrderId, invoiceNumber, ncf,
-        inventoryId, sku,
-        productName: name,
-        category,
-        quantity, unitPrice, unitCost,
-        route: params.route, zone: params.zone,
-        client:        params.client,
-        clientRnc:     params.clientRnc     ?? "",
-        clientAddress: params.clientAddress ?? "",
-        clientPhone:   params.clientPhone   ?? "",
-        clientEmail:   params.clientEmail   ?? "",
-        notes:         params.notes         ?? "",
-        paymentStatus: params.paymentStatus,
-        ...(dueDateTs ? { dueDate: dueDateTs } : {}),
-        saleDate: saleTs,
-        totalRevenue, totalCost, profit,
-      });
-
-      // Deduct inventory
-      batch.update(invItemDoc(uid, inventoryId), {
-        currentStock: Math.max(0, currentStock - quantity),
-        updatedAt: now,
-      });
-
-      // Movement log
-      batch.set(doc(movCol(uid)), {
-        inventoryId, sku,
-        productName: name,
-        movementType: "sale",
-        quantity: -quantity,
-        reference: `Venta ${saleOrderId.slice(-6)}`,
-        note: `${name} x${quantity} @ ${fmtCurrency(unitPrice)}`,
-        createdAt: now,
-      });
-    }
-
-    await batch.commit();
-    const total = params.items.reduce((s, it) => s + it.quantity * it.unitPrice, 0);
-    return { ok: true, message: `Venta registrada · ${params.items.length} producto(s) · Total ${fmtCurrency(total)}`, saleOrderId, invoiceNumber, ncf };
+      };
+    });
   } catch (e: unknown) {
-    return { ok: false, message: e instanceof Error ? e.message : "Error desconocido" };
+    return toFailure(e);
   }
 }
 

@@ -26,7 +26,10 @@ export interface InvoiceData {
   // Order
   route: string;
   zone: string;
-  paymentStatus: PaymentStatus;
+  /** undefined = la venta no tiene estado de pago registrado (ventas antiguas): no se asume pagada ni se inventa un saldo. */
+  paymentStatus?: PaymentStatus;
+  /** Rótulo de la fecha del encabezado (default "Fecha"). La cotización usa la fecha de creación de la solicitud. */
+  dateLabel?: string;
   notes?: string;
   items: Array<{
     name: string;
@@ -58,6 +61,8 @@ const PAYMENT_META: Record<PaymentStatus, { label: string; color: string; printC
   credito:   { label: "Crédito",           color: "text-blue-700 bg-blue-50 border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30",           printColor: "#1e40af", icon: <CreditCard size={12} /> },
 };
 
+const UNKNOWN_PAYMENT_META = { label: "Estado de pago no registrado", color: "text-slate-600 bg-slate-50 border-slate-200 dark:bg-slate-700/40 dark:text-slate-300 dark:border-slate-600", printColor: "#475569", icon: <Clock size={12} /> };
+
 function fmtDateLong(d: Date) {
   return d.toLocaleDateString("es-ES", { day: "2-digit", month: "long", year: "numeric" });
 }
@@ -81,7 +86,9 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
   const totalProfit  = data.items.reduce((s, i) => s + i.quantity * (i.unitPrice - i.unitCost), 0);
   const margin       = subtotalBase > 0 ? (totalProfit / subtotalBase * 100).toFixed(1) : "0";
 
-  const psMeta  = PAYMENT_META[data.paymentStatus];
+  const pendingBalance = !isQuote && (data.paymentStatus === "pendiente" || data.paymentStatus === "credito");
+  const psMeta  = data.paymentStatus ? PAYMENT_META[data.paymentStatus] : UNKNOWN_PAYMENT_META;
+  const dateLabel = data.dateLabel ?? "Fecha";
   const ncfLabel = manualNcf ? (NCF_LABELS[manualNcf.slice(0, 3)] ?? manualNcf) : "";
 
   function buildHtml() {
@@ -167,7 +174,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
       <div class="title">${docTitle}</div>
       <div class="num">${esc(docNumber)}</div>
       <div class="meta">
-        Fecha: ${fmtDateLong(data.date)}<br/>
+        ${dateLabel}: ${fmtDateLong(data.date)}<br/>
         ${data.dueDate ? `Vence: ${fmtDateShort(data.dueDate)}<br/>` : ""}
         ${data.route ? `Ruta: ${esc(data.route)}${data.zone ? " · " + esc(data.zone) : ""}` : ""}
       </div>
@@ -221,7 +228,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
       : `${withTax ? `<div class="row"><span>Subtotal (excl. ITBIS)</span><span>${fmtCurrency(subtotalExcl)}</span></div>` : `<div class="row"><span>Subtotal</span><span>${fmtCurrency(subtotalBase)}</span></div>`}
     ${withTax ? `<div class="row"><span>ITBIS 18%</span><span>${fmtCurrency(itbis)}</span></div>` : ""}
     <div class="row grand"><span>${isPaid ? "TOTAL" : "TOTAL DE LA VENTA"}</span><span>${fmtCurrency(total)}</span></div>
-    ${isPaid ? "" : `<div class="row" style="color:#b45309;font-weight:800"><span>SALDO PENDIENTE DE PAGO</span><span>${fmtCurrency(total)}</span></div>`}`}
+    ${pendingBalance ? `<div class="row" style="color:#b45309;font-weight:800"><span>SALDO PENDIENTE DE PAGO</span><span>${fmtCurrency(total)}</span></div>` : ""}`}
   </div>
 
   <!-- Conditions -->
@@ -313,7 +320,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
               <div className="text-right">
                 <p className="text-2xl font-black text-slate-900 tracking-widest dark:text-slate-100">{docTitle}</p>
                 <p className="text-sm font-bold text-indigo-600 mt-0.5">{docNumber}</p>
-                <p className="text-xs text-slate-400 mt-1 dark:text-slate-400">{fmtDateLong(data.date)}</p>
+                <p className="text-xs text-slate-400 mt-1 dark:text-slate-400">{dateLabel}: {fmtDateLong(data.date)}</p>
                 {data.dueDate && <p className="text-xs text-slate-400 dark:text-slate-400">Vence: {fmtDateShort(data.dueDate)}</p>}
                 {!isQuote && (
                   <span className={`mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border ${psMeta.color}`}>
@@ -432,7 +439,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
                   <span>{fmtCurrency(total)}</span>
                 </div>
               )}
-              {!isQuote && !isPaid && (
+              {pendingBalance && (
                 <div className="flex gap-12 font-extrabold text-sm w-64 justify-between text-amber-700 dark:text-amber-300">
                   <span>SALDO PENDIENTE DE PAGO</span>
                   <span>{fmtCurrency(total)}</span>
