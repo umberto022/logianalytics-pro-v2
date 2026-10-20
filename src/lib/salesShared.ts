@@ -12,6 +12,21 @@ export class SaleError extends Error {
   }
 }
 
+/**
+ * Límites de una venta (los aplica la ruta; el cliente avisa antes de enviar). Se derivan de la
+ * transacción: por línea se escriben 2 documentos (venta + movimiento) y por producto distinto
+ * 1 más (descuento), es decir hasta 3 x 100 = 300 escrituras, bajo el tope de 500 de un commit;
+ * y se leen hasta 100 productos dentro de la transacción. El cuerpo JSON de una venta máxima
+ * pesa ~12 KB, así que 64 KB deja margen sin admitir peticiones arbitrarias. Cantidad entera
+ * como en `saleSchema` (schemas.ts).
+ */
+export const SALE_LIMITS = {
+  maxLines: 100,
+  maxQuantity: 1_000_000,
+  maxUnitPrice: 1_000_000_000,
+  maxBodyBytes: 64 * 1024,
+} as const;
+
 export interface SaleOrderParams {
   /** Identidad estable de la operación (= saleOrderId). Conservar en los reintentos de la misma venta. */
   operationId: string;
@@ -26,6 +41,8 @@ export interface SaleOrderParams {
   notes?: string;
   ncf?: string;
   saleDate: Date;
+  /** AAMMDD de la fecha LOCAL del navegador (como siempre se armó el número de factura); si falta, se usa la del servidor. */
+  invoiceDay?: string;
   paymentStatus: PaymentStatus;
   dueDate?: Date;
 }
@@ -64,12 +81,17 @@ export function operationHash(payload: unknown): string {
   return `${(h >>> 0).toString(36)}-${str.length.toString(36)}`;
 }
 
+/** AAMMDD según la zona horaria de quien lo calcula. */
+export function localInvoiceDay(d: Date): string {
+  const yy = String(d.getFullYear()).slice(2);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yy}${mm}${dd}`;
+}
+
 /** FAC-AAMMDD-XXXX (número interno guardado; se muestra como VTA-…, ver commercialDocs). */
-export function buildInvoiceNumber(saleDate: Date, operationId: string): string {
-  const yy = String(saleDate.getFullYear()).slice(2);
-  const mm = String(saleDate.getMonth() + 1).padStart(2, "0");
-  const dd = String(saleDate.getDate()).padStart(2, "0");
-  return `FAC-${yy}${mm}${dd}-${operationId.slice(-4).toUpperCase()}`;
+export function buildInvoiceNumber(day: string, operationId: string): string {
+  return `FAC-${day}-${operationId.slice(-4).toUpperCase()}`;
 }
 
 export function fmtMoney(v: number) {

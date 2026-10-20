@@ -3,7 +3,7 @@ import {
   Timestamp, updateDoc,
 } from "firebase/firestore";
 import { db, auth } from "@/lib/firebase";
-import type { SaleFailure, SaleOrderParams, SaleOrderResult, QuickSaleParams, QuickSaleResult } from "@/lib/salesShared";
+import { SALE_LIMITS, localInvoiceDay, type SaleFailure, type SaleOrderParams, type SaleOrderResult, type QuickSaleParams, type QuickSaleResult } from "@/lib/salesShared";
 import type {
   Sale, SalesSummary, RouteStats, ProductStats, DailyStat, ClientStats, PaymentStatus,
 } from "@/types";
@@ -51,8 +51,11 @@ export async function registerSale(uid: string, params: QuickSaleParams): Promis
 
 export async function registerSaleOrder(uid: string, params: SaleOrderParams): Promise<SaleOrderResult> {
   if (params.items.length === 0) return { ok: false, message: "Agrega al menos un producto" };
+  if (params.items.length > SALE_LIMITS.maxLines) {
+    return { ok: false, code: "invalid", message: `Una venta admite hasta ${SALE_LIMITS.maxLines} productos. Esta tiene ${params.items.length}; no se registró nada.` };
+  }
   return postSale<SaleOrderResult>({
-    kind: "order", workspaceId: uid, ...params,
+    kind: "order", workspaceId: uid, ...params, invoiceDay: localInvoiceDay(params.saleDate),
     saleDate: params.saleDate.toISOString(),
     dueDate: params.dueDate?.toISOString(),
   });

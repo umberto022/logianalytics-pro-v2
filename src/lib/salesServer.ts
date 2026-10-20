@@ -12,7 +12,7 @@
 // inventario ni movimientos desde el navegador.
 import { Timestamp, type Firestore, type DocumentSnapshot } from "firebase-admin/firestore";
 import {
-  SaleError, MISMATCH_MSG, buildInvoiceNumber, fmtMoney, orderHash, quickHash,
+  SaleError, MISMATCH_MSG, buildInvoiceNumber, localInvoiceDay, fmtMoney, orderHash, quickHash,
   type SaleOrderParams, type SaleOrderResult, type QuickSaleParams, type QuickSaleResult,
 } from "@/lib/salesShared";
 
@@ -22,7 +22,10 @@ const itemDoc = (db: Firestore, ws: string, id: string) => db.collection("invent
 
 function toFailure(e: unknown) {
   if (e instanceof SaleError) return { ok: false as const, message: e.message, code: e.code };
-  return { ok: false as const, message: e instanceof Error ? e.message : "Error desconocido" };
+  // Cualquier otro error (credenciales, rutas internas de Firestore, contención...) se queda en
+  // el log del servidor; al cliente solo le llega un mensaje genérico.
+  console.error("salesServer:", e);
+  return { ok: false as const, message: "No se pudo registrar la venta. Reintenta: si ya se guardó, no se duplicará." };
 }
 
 export async function registerSaleOrderServer(db: Firestore, ws: string, params: SaleOrderParams): Promise<SaleOrderResult> {
@@ -32,7 +35,7 @@ export async function registerSaleOrderServer(db: Firestore, ws: string, params:
     const saleOrderId = params.operationId;
     const lineRef = (i: number) => salesCol(db, ws).doc(`${saleOrderId}_${i}`);
     const movRef = (i: number) => movCol(db, ws).doc(`${saleOrderId}_m${i}`);
-    const invoiceNumber = buildInvoiceNumber(params.saleDate, saleOrderId);
+    const invoiceNumber = buildInvoiceNumber(params.invoiceDay ?? localInvoiceDay(params.saleDate), saleOrderId);
     // El NCF solo se guarda si una persona lo escribió; el sistema no fabrica números fiscales.
     const ncf = (params.ncf ?? "").trim();
     const hash = orderHash(params, ncf);

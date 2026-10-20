@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getAdminDb, getAdminAuth } from "@/lib/firebase-admin";
 import { noStoreJson as json } from "@/lib/noStoreJson";
 import { registerSaleOrderServer, registerSaleServer } from "@/lib/salesServer";
-import type { SaleErrorCode } from "@/lib/salesShared";
+import { SALE_LIMITS, type SaleErrorCode } from "@/lib/salesShared";
 
 export const dynamic = "force-dynamic";
 
@@ -17,18 +17,19 @@ const id = z.string().min(1).max(128).regex(/^[^/]+$/);
 const operationId = z.string().min(8).max(100).regex(/^[A-Za-z0-9_-]+$/);
 const text = (max: number) => z.string().max(max);
 const date = z.string().refine((s) => !Number.isNaN(new Date(s).getTime()), "fecha inválida").transform((s) => new Date(s));
-const qty = z.number().finite().positive().max(1_000_000);
-const price = z.number().finite().min(0).max(1_000_000_000);
+const qty = z.number().int().min(1).max(SALE_LIMITS.maxQuantity);
+const price = z.number().finite().min(0).max(SALE_LIMITS.maxUnitPrice);
 
 const orderSchema = z.object({
   kind: z.literal("order"),
   workspaceId: id.optional(),
   operationId,
-  items: z.array(z.object({ inventoryId: id, quantity: qty, unitPrice: price })).min(1).max(200),
-  route: text(200), zone: text(200), client: text(300),
+  items: z.array(z.object({ inventoryId: id, quantity: qty, unitPrice: price })).min(1).max(SALE_LIMITS.maxLines),
+  route: text(200), zone: text(80), client: text(300),
   clientRnc: text(40).optional(), clientAddress: text(500).optional(), clientPhone: text(60).optional(),
   clientEmail: text(200).optional(), notes: text(2000).optional(), ncf: text(40).optional(),
   saleDate: date,
+  invoiceDay: z.string().regex(/^\d{6}$/).optional(),
   paymentStatus: z.enum(["pagado", "pendiente", "credito"]),
   dueDate: date.optional(),
 });
@@ -39,7 +40,7 @@ const quickSchema = z.object({
   operationId,
   inventoryId: id,
   quantity: qty, unitPrice: price,
-  route: text(200), zone: text(200), client: text(300),
+  route: text(200), zone: text(80), client: text(300),
   saleDate: date,
 });
 
@@ -83,7 +84,13 @@ export async function POST(req: NextRequest) {
       return json({ ok: false, code: "forbidden", message: "El módulo de ventas está desactivado para esta empresa." }, { status: 403 });
     }
 
-    const parsed = bodySchema.safeParse(await req.json().catch(() => null));
+    const raw = await req.text();
+    if (raw.length > SALE_LIMITS.maxBodyBytes) {
+      return json({ ok: false, code: "invalid", message: "La venta es demasiado grande para registrarla de una sola vez." }, { status: 413 });
+    }
+    let payload: unknown = null;
+    try { payload = JSON.parse(raw); } catch { /* queda null → 400 */ }
+    const parsed = bodySchema.safeParse(payload);
     if (!parsed.success) {
       return json({ ok: false, code: "invalid", message: "Los datos de la venta no son válidos. Revisa productos, cantidades y fechas." }, { status: 400 });
     }
