@@ -29,10 +29,23 @@ const movCol = (uid: string) =>
 // independientes (cada una tiene su propio operationId).
 
 export class SaleError extends Error {
-  constructor(message: string, public code: "operation_mismatch" | "insufficient_stock" | "not_found") {
+  constructor(message: string, public code: "operation_mismatch" | "insufficient_stock" | "not_found" | "too_many_products" | "duplicate_product") {
     super(message);
   }
 }
+
+/**
+ * Máximo de productos DISTINTOS por venta para el rol Ventas. Un commit de Firestore admite 20
+ * accesos de reglas (y 10 por operación). Por producto se escriben 3 documentos (producto,
+ * movimiento, línea de venta) y cada escritura hace ~4 accesos (2 perfiles del roleIn + 2
+ * cruces), aprox. 10 por producto si el conteo se suma por operación sin deduplicar entre
+ * operaciones => 20 / 10 = 2 productos. Si Firestore deduplica por documento en el commit
+ * serían 3n + 2 <= 20 => 6. El emulador NO aplica el límite (60 productos pasaron), así que no
+ * confirma ninguno de los dos: se fija el valor garantizado por el modelo pesimista y se sube
+ * solo tras probarlo en un proyecto de Firebase de prueba (ver ESTADO.md). Admin no depende de
+ * esto (sus reglas no hacen esos cruces). Una venta NUNCA se divide en operaciones parciales.
+ */
+export const VENTAS_MAX_PRODUCTS_PER_SALE = 2;
 
 export function newSaleOperationId(): string {
   const c = (globalThis as { crypto?: Crypto }).crypto;
@@ -75,7 +88,7 @@ export async function registerSale(
     const itemRef = invItemDoc(uid, params.inventoryId);
     // Ids deterministas: las reglas de Firestore vinculan el descuento de stock con el
     // movimiento `<op>_m_<producto>` y con la venta `<op>_0` creados en el mismo commit.
-    const saleRef = doc(salesCol(uid), `${params.operationId}_0`);
+    const saleRef = doc(salesCol(uid), `${params.operationId}_${params.inventoryId}`);
     const movRef  = doc(movCol(uid), `${params.operationId}_m_${params.inventoryId}`);
     const hash = operationHash({
       i: params.inventoryId, q: params.quantity, p: params.unitPrice,
@@ -142,6 +155,8 @@ export async function registerSaleOrder(
   params: {
     /** Identidad estable de la operación (= saleOrderId). Conservar en los reintentos de la misma venta. */
     operationId: string;
+    /** Tope de productos distintos (rol Ventas: VENTAS_MAX_PRODUCTS_PER_SALE). Se valida ANTES de escribir. */
+    maxDistinctProducts?: number;
     items: Array<{ inventoryId: string; quantity: number; unitPrice: number }>;
     route: string;
     zone: string;
@@ -162,9 +177,20 @@ export async function registerSaleOrder(
 > {
   try {
     if (params.items.length === 0) return { ok: false, message: "Agrega al menos un producto" };
+    const distinct = new Set(params.items.map((it) => it.inventoryId));
+    if (distinct.size !== params.items.length) {
+      return { ok: false, code: "duplicate_product", message: "Un producto aparece más de una vez en la venta. Junta las cantidades en una sola línea." };
+    }
+    if (params.maxDistinctProducts !== undefined && distinct.size > params.maxDistinctProducts) {
+      return {
+        ok: false, code: "too_many_products",
+        message: `Tu rol permite hasta ${params.maxDistinctProducts} productos distintos por venta (esta tiene ${distinct.size}). No se registró nada; quita productos o pide a un administrador que registre esta venta.`,
+      };
+    }
 
     const saleOrderId = params.operationId;
-    const lineSaleRef = (i: number) => doc(salesCol(uid), `${saleOrderId}_${i}`);
+    // Línea de venta con id `<op>_<producto>`: las reglas la cruzan con el movimiento y el descuento de ese producto.
+    const lineSaleRef = (i: number) => doc(salesCol(uid), `${saleOrderId}_${params.items[i].inventoryId}`);
     // Un movimiento por producto (no por línea): las reglas exigen que su cantidad sea
     // exactamente el descuento de ese producto en esta venta.
     const productMovRef = (productId: string) => doc(movCol(uid), `${saleOrderId}_m_${productId}`);

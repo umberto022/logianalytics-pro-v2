@@ -22,7 +22,7 @@ import { useInventory, useInvalidateInventory } from "@/hooks/useInventory";
 import { useSales, useInvalidateSales } from "@/hooks/useSales";
 import { useCustomers } from "@/hooks/useCustomers";
 import {
-  registerSaleOrder, newSaleOperationId, computeSummary, computeDailyStats,
+  registerSaleOrder, newSaleOperationId, VENTAS_MAX_PRODUCTS_PER_SALE, computeSummary, computeDailyStats,
   computeByProduct, computeByClient,
 } from "@/lib/firestore/sales";
 import { fmtCurrency, fmt, fmtDate } from "@/lib/utils";
@@ -698,7 +698,7 @@ function CierreTab({ sales, uid }: { sales: Sale[]; uid: string }) {
 
 export default function VentasPage() {
   const { user, profile } = useAuth();
-  const { workspaceId, can } = useRole();
+  const { workspaceId, can, role } = useRole();
   const cajaEnabled = can("caja").canView;
   const { session, cajaOpen } = useCaja();
   const [tab,        setTab]       = useState<Tab>("register");
@@ -798,6 +798,7 @@ export default function VentasPage() {
     const formSnapshot = { route, zone, client, clientRnc, clientAddress, clientPhone, clientEmail, notes, ncf, saleDate, paymentStatus, dueDate };
     const r = await registerSaleOrder(workspaceId, {
       operationId: operationIdRef.current,
+      maxDistinctProducts: role === "ventas" ? VENTAS_MAX_PRODUCTS_PER_SALE : undefined,
       items: cart.map((c) => ({ inventoryId: c.inventoryId, quantity: c.quantity, unitPrice: c.unitPrice })),
       route, zone, client, clientRnc, clientAddress, clientPhone, clientEmail, notes, ncf,
       saleDate: new Date(saleDate),

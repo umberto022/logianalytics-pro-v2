@@ -136,3 +136,69 @@ describe("rol Ventas registra ventas (reglas reales)", () => {
     expect(await adminCount("sales", WS)).toBe(1);
   });
 });
+
+// ── Escrituras falsificadas por un usuario Ventas (cada una debe ser rechazada) ──
+import { writeBatch } from "firebase/firestore";
+import { VENTAS_MAX_PRODUCTS_PER_SALE } from "@/lib/firestore/sales";
+
+const mv = (id: string) => doc(db, "inventoryMovements", WS, "records", id);
+const sl = (id: string) => doc(db, "sales", WS, "records", id);
+const movBody = (inv: string, q: number, before: number) => ({
+  inventoryId: inv, sku: "S", productName: "P", movementType: "sale", stockBefore: before, quantity: q,
+  reference: "r", note: "", createdAt: new Date(),
+});
+async function commit(fn: (b: ReturnType<typeof writeBatch>) => void): Promise<string> {
+  const b = writeBatch(db);
+  fn(b);
+  try { await b.commit(); return "ok"; } catch (e) { return (e as { code?: string }).code ?? "error"; }
+}
+
+describe("escrituras falsificadas y cantidades contradictorias (reglas reales)", () => {
+  it("rechaza descuentos sin venta, sin movimiento o con cantidades que no coinciden", async () => {
+    await reset(); // P1 = 10
+    const stockUpd = (n: number, op: string) => ({ currentStock: n, lastMovementId: `${op}_m_P1`, updatedAt: new Date() });
+
+    // sin línea de venta en el commit
+    expect(await commit((b) => { b.update(itemRef(WS, "P1"), stockUpd(9, "f1")); b.set(mv("f1_m_P1"), movBody("P1", -1, 10)); })).toBe("permission-denied");
+    // venta dice 2, movimiento dice 1, el stock baja 1
+    expect(await commit((b) => { b.set(sl("f2_P1"), { inventoryId: "P1", quantity: 2 }); b.update(itemRef(WS, "P1"), stockUpd(9, "f2")); b.set(mv("f2_m_P1"), movBody("P1", -1, 10)); })).toBe("permission-denied");
+    // venta y movimiento dicen 1, pero el stock baja 5
+    expect(await commit((b) => { b.set(sl("f3_P1"), { inventoryId: "P1", quantity: 1 }); b.update(itemRef(WS, "P1"), stockUpd(5, "f3")); b.set(mv("f3_m_P1"), movBody("P1", -1, 10)); })).toBe("permission-denied");
+    // movimiento con cantidad distinta de la venta y del descuento
+    expect(await commit((b) => { b.set(sl("f3b_P1"), { inventoryId: "P1", quantity: 5 }); b.update(itemRef(WS, "P1"), stockUpd(5, "f3b")); b.set(mv("f3b_m_P1"), movBody("P1", -1, 10)); })).toBe("permission-denied");
+    // subir stock con un movimiento 'sale' positivo
+    expect(await commit((b) => { b.set(sl("f4_P1"), { inventoryId: "P1", quantity: 1 }); b.update(itemRef(WS, "P1"), stockUpd(50, "f4")); b.set(mv("f4_m_P1"), movBody("P1", 40, 10)); })).toBe("permission-denied");
+    // movimiento huérfano (el producto no se actualiza)
+    expect(await commit((b) => { b.set(sl("f5_P1"), { inventoryId: "P1", quantity: 1 }); b.set(mv("f5_m_P1"), movBody("P1", -1, 10)); })).toBe("permission-denied");
+    expect(await adminStock(WS, "P1")).toBe(10);
+
+    // control positivo: la misma forma, coherente, sí pasa
+    expect(await commit((b) => { b.set(sl("f6_P1"), { inventoryId: "P1", quantity: 1 }); b.update(itemRef(WS, "P1"), stockUpd(9, "f6")); b.set(mv("f6_m_P1"), movBody("P1", -1, 10)); })).toBe("ok");
+    expect(await adminStock(WS, "P1")).toBe(9);
+
+    // reusar el movimiento anterior para bajar otra vez
+    expect(await commit((b) => { b.update(itemRef(WS, "P1"), stockUpd(8, "f6")); })).toBe("permission-denied");
+    // Ventas no reescribe cantidades de una venta ya registrada, pero sí su estado de pago
+    expect(await commit((b) => { b.update(sl("f6_P1"), { quantity: 99 }); })).toBe("permission-denied");
+    expect(await commit((b) => { b.update(sl("f6_P1"), { paymentStatus: "pagado", updatedAt: new Date() }); })).toBe("ok");
+    expect(await adminStock(WS, "P1")).toBe(9);
+  });
+
+  it("el máximo admitido se valida antes de escribir y no divide la venta", async () => {
+    await reset();
+    const cap = VENTAS_MAX_PRODUCTS_PER_SALE;
+    const ids = ["P1", "P2", "P3"];
+    expect(ids.length).toBeGreaterThan(cap);
+    // P3 pertenece a otra empresa en este escenario: para este caso basta con productos de WS
+    await admin().collection("inventory").doc(WS).collection("items").doc("P3").set(item(10));
+
+    const within = await registerSaleOrder(WS, { ...order("op-cap-ok", ids.slice(0, cap).map((inventoryId) => ({ inventoryId, quantity: 1 }))), maxDistinctProducts: cap });
+    expect(within.ok, within.ok ? "" : within.message).toBe(true);
+
+    const over = await registerSaleOrder(WS, { ...order("op-cap-over", ids.map((inventoryId) => ({ inventoryId, quantity: 1 }))), maxDistinctProducts: cap });
+    expect(over.ok).toBe(false);
+    if (!over.ok) { expect(over.code).toBe("too_many_products"); expect(over.message).toMatch(new RegExp(`${cap} productos`)); }
+    expect(await adminCount("sales", WS)).toBe(cap);        // solo la venta dentro del máximo; nada parcial de la otra
+    expect(await adminStock(WS, "P3")).toBe(10);
+  });
+});
