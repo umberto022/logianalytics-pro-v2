@@ -73,8 +73,10 @@ export async function registerSale(
 ): Promise<{ ok: true; message: string; alreadyRegistered?: boolean } | SaleFailure> {
   try {
     const itemRef = invItemDoc(uid, params.inventoryId);
-    const saleRef = doc(salesCol(uid), params.operationId);
-    const movRef  = doc(movCol(uid), `${params.operationId}_m`);
+    // Ids deterministas: las reglas de Firestore vinculan el descuento de stock con el
+    // movimiento `<op>_m_<producto>` y con la venta `<op>_0` creados en el mismo commit.
+    const saleRef = doc(salesCol(uid), `${params.operationId}_0`);
+    const movRef  = doc(movCol(uid), `${params.operationId}_m_${params.inventoryId}`);
     const hash = operationHash({
       i: params.inventoryId, q: params.quantity, p: params.unitPrice,
       r: params.route, z: params.zone, c: params.client, d: params.saleDate.getTime(),
@@ -114,12 +116,13 @@ export async function registerSale(
         totalCost,
         profit:       totalRevenue - totalCost,
       });
-      tx.update(itemRef, { currentStock: currentStock - params.quantity, updatedAt: now });
+      tx.update(itemRef, { currentStock: currentStock - params.quantity, updatedAt: now, lastMovementId: movRef.id });
       tx.set(movRef, {
         inventoryId:  params.inventoryId,
         sku,
         productName:  name,
         movementType: "sale",
+        stockBefore:  currentStock,
         quantity:     -params.quantity,
         reference:    `Venta`,
         note:         `${name} x${params.quantity} @ $${params.unitPrice}`,
@@ -162,7 +165,9 @@ export async function registerSaleOrder(
 
     const saleOrderId = params.operationId;
     const lineSaleRef = (i: number) => doc(salesCol(uid), `${saleOrderId}_${i}`);
-    const lineMovRef  = (i: number) => doc(movCol(uid), `${saleOrderId}_m${i}`);
+    // Un movimiento por producto (no por línea): las reglas exigen que su cantidad sea
+    // exactamente el descuento de ese producto en esta venta.
+    const productMovRef = (productId: string) => doc(movCol(uid), `${saleOrderId}_m_${productId}`);
 
     const saleTs    = Timestamp.fromDate(params.saleDate);
     const dueDateTs = params.dueDate ? Timestamp.fromDate(params.dueDate) : undefined;
@@ -244,20 +249,25 @@ export async function registerSaleOrder(
           saleDate: saleTs,
           totalRevenue, totalCost, profit: totalRevenue - totalCost,
         });
-
-        tx.set(lineMovRef(i), {
-          inventoryId, sku,
-          productName: name,
-          movementType: "sale",
-          quantity: -quantity,
-          reference: `Venta ${saleOrderId.slice(-6)}`,
-          note: `${name} x${quantity} @ ${fmtCurrency(unitPrice)}`,
-          createdAt: now,
-        });
       });
       for (const id of productIds) {
-        const { currentStock } = snaps.get(id)!.data()!;
-        tx.update(invItemDoc(uid, id), { currentStock: currentStock - needed.get(id)!, updatedAt: now });
+        const { sku, name, currentStock } = snaps.get(id)!.data()!;
+        const qty = needed.get(id)!;
+        const lines = params.items.filter((it) => it.inventoryId === id);
+        const movRef = productMovRef(id);
+        tx.update(invItemDoc(uid, id), { currentStock: currentStock - qty, updatedAt: now, lastMovementId: movRef.id });
+        tx.set(movRef, {
+          inventoryId: id, sku,
+          productName: name,
+          movementType: "sale",
+          stockBefore: currentStock,
+          quantity: -qty,
+          reference: `Venta ${saleOrderId.slice(-6)}`,
+          note: lines.length === 1
+            ? `${name} x${qty} @ ${fmtCurrency(lines[0].unitPrice)}`
+            : `${name} x${qty} (${lines.length} líneas)`,
+          createdAt: now,
+        });
       }
 
       const total = params.items.reduce((sum, it) => sum + it.quantity * it.unitPrice, 0);

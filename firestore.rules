@@ -66,6 +66,49 @@ service cloud.firestore {
       return ('enabledModules' in ws) && (moduleKey in ws.enabledModules);
     }
 
+    // ── Ventas registra ventas (descuento de stock acotado) ────────────────────
+    // El rol Ventas NO edita inventario. Solo puede BAJAR currentStock de un
+    // producto como parte de una venta, y únicamente si en ESE mismo commit se
+    // crean (a) un movimiento 'sale' con id `<op>_m_<producto>` cuya cantidad es
+    // exactamente el descuento y cuyo `stockBefore` es el stock actual, y (b) la
+    // venta `<op>_0`. Los ids se arman con el workspaceId de la ruta, así que no
+    // se puede referenciar nada de otra empresa. Límites conocidos: no se
+    // verifica que la cantidad de la venta coincida con la del movimiento. Cada
+    // producto de la venta añade ~2 accesos de reglas y Firestore admite 20 por
+    // commit: en el emulador se probaron 15 productos distintos sin problema;
+    // el recuento exacto en producción no está verificado.
+    function ventasSaleStockUpdate(workspaceId, itemId) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let movId = after.lastMovementId;
+      let opId = movId.split('_m_')[0];
+      let movPath = /databases/$(database)/documents/inventoryMovements/$(workspaceId)/records/$(movId);
+      let salePath = /databases/$(database)/documents/sales/$(workspaceId)/records/$(opId + '_0');
+      return after.diff(before).affectedKeys().hasOnly(['currentStock', 'updatedAt', 'lastMovementId'])
+        && movId is string
+        && movId == opId + '_m_' + itemId
+        && after.currentStock is number && before.currentStock is number
+        && after.currentStock >= 0 && after.currentStock < before.currentStock
+        && existsAfter(salePath) && existsAfter(movPath)
+        && getAfter(movPath).data.inventoryId == itemId
+        && getAfter(movPath).data.movementType == 'sale'
+        && getAfter(movPath).data.quantity == after.currentStock - before.currentStock
+        && getAfter(movPath).data.stockBefore == before.currentStock;
+    }
+
+    function ventasSaleMovement(workspaceId, movId) {
+      let d = request.resource.data;
+      let opId = movId.split('_m_')[0];
+      return d.keys().hasOnly(['inventoryId', 'sku', 'productName', 'movementType', 'stockBefore', 'quantity', 'reference', 'note', 'createdAt'])
+        && d.keys().hasAll(['inventoryId', 'movementType', 'stockBefore', 'quantity'])
+        && d.movementType == 'sale'
+        && d.quantity is number && d.quantity < 0
+        && d.stockBefore is number
+        && movId == opId + '_m_' + d.inventoryId
+        && existsAfter(/databases/$(database)/documents/sales/$(workspaceId)/records/$(opId + '_0'))
+        && getAfter(/databases/$(database)/documents/inventory/$(workspaceId)/items/$(d.inventoryId)).data.lastMovementId == movId;
+    }
+
     // Users can read only their own profile. Writes are locked down to prevent
     // self-granting of role/workspaceId/platformAdmin — those are only ever set
     // via the Admin SDK (server-side API routes), which bypasses these rules.
@@ -121,12 +164,15 @@ service cloud.firestore {
     match /inventory/{workspaceId}/items/{itemId} {
       allow read: if roleIn(workspaceId, ['admin', 'logistica', 'ventas', 'compras']);
       allow create, update: if roleIn(workspaceId, ['admin', 'logistica']);
+      allow update: if roleIn(workspaceId, ['ventas']) && ventasSaleStockUpdate(workspaceId, itemId);
       allow delete: if roleIn(workspaceId, ['admin']);
     }
 
     match /inventoryMovements/{workspaceId}/records/{movId} {
       allow read: if roleIn(workspaceId, ['admin', 'logistica', 'ventas']);
       allow write: if roleIn(workspaceId, ['admin', 'logistica']);
+      // Ventas solo CREA movimientos de venta ligados a una venta (ver ventasSaleMovement).
+      allow create: if roleIn(workspaceId, ['ventas']) && ventasSaleMovement(workspaceId, movId);
     }
 
     // Sales: Ventas only.
