@@ -156,8 +156,6 @@ export interface InventoryMovement {
   quantity: number;
   reference: string;
   note: string;
-  /** Solo ventas: stock del producto justo antes de la venta (las reglas de Firestore lo cruzan con el descuento). */
-  stockBefore?: number;
   serialNumber?: string;
   batchCode?: string;
   receiptPhotoUrl?: string;

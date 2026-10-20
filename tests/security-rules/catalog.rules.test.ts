@@ -181,9 +181,11 @@ describe("Aislamiento entre empresas", () => {
 });
 
 describe("Qué rol puede realmente descontar stock y registrar la venta (crítico para convertQuoteToSale)", () => {
-  it("'ventas' puede CREAR un registro de venta", async () => {
+  // Desde el registro de ventas en servidor (/api/ventas/registrar, Admin SDK), Ventas ya no crea
+  // ventas desde el navegador: las crea el servidor con la transacción que también descuenta stock.
+  it("'ventas' NO crea registros de venta desde el navegador (los crea el servidor)", async () => {
     const db = testEnv.authenticatedContext("ventasA").firestore();
-    await assertSucceeds(addDoc(collection(db, "sales", "adminA", "records"), {
+    await assertFails(addDoc(collection(db, "sales", "adminA", "records"), {
       inventoryId: "item1", sku: "SKU-1", productName: "Producto 1", category: "Cat",
       quantity: 1, unitPrice: 200, unitCost: 100, route: "", zone: "", client: "Cliente Test",
       paymentStatus: "pagado", saleDate: Timestamp.now(), totalRevenue: 200, totalCost: 100, profit: 100,

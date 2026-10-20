@@ -1,0 +1,92 @@
+// Piezas compartidas por el registro de ventas del cliente (src/lib/firestore/sales.ts)
+// y del servidor (src/lib/salesServer.ts, ruta /api/ventas/registrar). Sin dependencias
+// de Firebase: se importa desde ambos lados.
+import type { PaymentStatus } from "@/types";
+
+export type SaleErrorCode =
+  | "operation_mismatch" | "insufficient_stock" | "not_found" | "invalid" | "forbidden" | "unauthenticated" | "network";
+
+export class SaleError extends Error {
+  constructor(message: string, public code: SaleErrorCode) {
+    super(message);
+  }
+}
+
+export interface SaleOrderParams {
+  /** Identidad estable de la operación (= saleOrderId). Conservar en los reintentos de la misma venta. */
+  operationId: string;
+  items: Array<{ inventoryId: string; quantity: number; unitPrice: number }>;
+  route: string;
+  zone: string;
+  client: string;
+  clientRnc?: string;
+  clientAddress?: string;
+  clientPhone?: string;
+  clientEmail?: string;
+  notes?: string;
+  ncf?: string;
+  saleDate: Date;
+  paymentStatus: PaymentStatus;
+  dueDate?: Date;
+}
+
+export interface QuickSaleParams {
+  operationId: string;
+  inventoryId: string;
+  quantity: number;
+  unitPrice: number;
+  route: string;
+  zone: string;
+  client: string;
+  saleDate: Date;
+}
+
+export type SaleFailure = { ok: false; message: string; code?: SaleErrorCode };
+export type SaleOrderResult =
+  | { ok: true; message: string; saleOrderId: string; invoiceNumber: string; ncf: string; alreadyRegistered?: boolean }
+  | SaleFailure;
+export type QuickSaleResult = { ok: true; message: string; alreadyRegistered?: boolean } | SaleFailure;
+
+export const MISMATCH_MSG =
+  "Esta operación ya se registró con otros datos. Revisa el historial de ventas antes de volver a intentarlo.";
+
+export function newSaleOperationId(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  return `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** Huella corta del contenido de una operación: detecta reusar un operationId con datos distintos (no es una regla de duplicados). */
+export function operationHash(payload: unknown): string {
+  const str = JSON.stringify(payload);
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+  return `${(h >>> 0).toString(36)}-${str.length.toString(36)}`;
+}
+
+/** FAC-AAMMDD-XXXX (número interno guardado; se muestra como VTA-…, ver commercialDocs). */
+export function buildInvoiceNumber(saleDate: Date, operationId: string): string {
+  const yy = String(saleDate.getFullYear()).slice(2);
+  const mm = String(saleDate.getMonth() + 1).padStart(2, "0");
+  const dd = String(saleDate.getDate()).padStart(2, "0");
+  return `FAC-${yy}${mm}${dd}-${operationId.slice(-4).toUpperCase()}`;
+}
+
+export function fmtMoney(v: number) {
+  return v.toLocaleString("es-DO", { style: "currency", currency: "DOP", minimumFractionDigits: 2 });
+}
+
+export function orderHash(p: SaleOrderParams, ncf: string): string {
+  return operationHash({
+    it: p.items.map((x) => [x.inventoryId, x.quantity, x.unitPrice]),
+    r: p.route, z: p.zone, c: p.client,
+    rnc: p.clientRnc ?? "", a: p.clientAddress ?? "", ph: p.clientPhone ?? "", em: p.clientEmail ?? "",
+    n: p.notes ?? "", ncf, d: p.saleDate.getTime(), ps: p.paymentStatus, due: p.dueDate?.getTime() ?? null,
+  });
+}
+
+export function quickHash(p: QuickSaleParams): string {
+  return operationHash({
+    i: p.inventoryId, q: p.quantity, p: p.unitPrice, r: p.route, z: p.zone, c: p.client, d: p.saleDate.getTime(),
+  });
+}
