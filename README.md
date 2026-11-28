@@ -186,15 +186,17 @@ sequenceDiagram
   alt No pasa una comprobación
     S-->>A: 401, 403 o 400 · no se escribe nada
   else Pasa las comprobaciones
-    S->>F: Abre una transacción<br/>y lee las existencias
+    S->>F: Abre una transacción y lee existencias,<br/>precio de lista y política de la empresa
     alt Falta stock en alguna línea
       S-->>A: 409 stock insuficiente<br/>no se registra ninguna línea
+    else Precio fuera del rango permitido
+      S-->>A: 422 con el rango permitido<br/>no se registra ninguna línea
     else La operación ya estaba registrada
       S-->>A: Devuelve la venta original<br/>sin descontar otra vez
     else Mismo identificador con otros datos
       S-->>A: 409 operación distinta
     else Todo correcto
-      S->>F: Escribe las ventas y sus movimientos<br/>y descuenta el inventario una vez
+      S->>F: Escribe las ventas, sus movimientos<br/>y la auditoría, y descuenta el inventario una vez
       S-->>A: Venta registrada<br/>número interno FAC-
     end
   end
@@ -202,7 +204,13 @@ sequenceDiagram
 ```
 
 El navegador no puede escribir ventas ni descontar inventario por su cuenta: las reglas se lo niegan al rol
-Ventas. Límites por pedido: 100 líneas y 64 KB. Detalle en
+Ventas. Límites por pedido: 100 líneas y 64 KB.
+
+El servidor aplica la política de precios de la empresa. El rol Ventas cobra entre el precio mínimo (precio
+de lista menos el descuento máximo que fija Administración en Configuración) y el precio de lista, ambos
+inclusive; sin política guardada, solo el precio de lista. Administración puede registrar un precio fuera
+de ese rango, a precio cero o de un producto sin precio de lista únicamente si indica el motivo, que queda
+guardado en la venta y en la auditoría junto con quién lo autorizó. Detalle en
 [docs/VENTAS_SERVIDOR.md](docs/VENTAS_SERVIDOR.md).
 
 ### 3. De la orden de compra al stock, y la alerta de stock crítico
@@ -278,7 +286,7 @@ flowchart TD
   d1{"¿Datos válidos?<br/>teléfono internacional,<br/>filtro contra envíos automáticos"}
   x1["Solicitud rechazada"]
   s1["Se guarda la solicitud de cotización<br/>sin duplicados"]
-  s2(["El equipo de Ventas la ve en Solicitudes<br/>y puede convertirla en venta"])
+  s2(["El equipo la ve en Solicitudes<br/>Administración la convierte en venta<br/>en el servidor, con la política de precios"])
   d2{"¿Hay consentimiento, número<br/>y el envío está activado?"}
   m1["Contacto manual<br/>enlace de WhatsApp que abre el vendedor"]
   w1["Aviso automático por WhatsApp Cloud API<br/>con plantilla aprobada"]
@@ -304,6 +312,11 @@ flowchart TD
 El catálogo es un módulo opcional que se activa por empresa. El aviso automático está implementado, pero **no
 envía nada** mientras `WHATSAPP_SENDING_ENABLED` no valga exactamente `true`; hoy no hay un número emisor de
 producción. Ver [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md) y [PRODUCCION_WHATSAPP.md](PRODUCCION_WHATSAPP.md).
+
+Convertir una solicitud en venta lo hace el servidor en una sola operación y solo Administración. Se evalúa
+el precio efectivo después del descuento del catálogo y la venta guarda el importe neto, de modo que el
+recibo, los reportes, el cierre de caja y las cuentas por cobrar coinciden con lo que paga el cliente.
+Repetir la conversión devuelve la venta que ya existe.
 
 ### 6. Reporte mensual por correo
 
@@ -421,27 +434,32 @@ existen en el servidor.
 | `ALANUBE_API_KEY`, `ALANUBE_ENV` | Facturación electrónica | `clave-ficticia`, `sandbox` | Pendiente |
 | `NEXT_PUBLIC_USE_FIREBASE_EMULATOR` | Usar los emuladores locales | `1` | Solo en local |
 
-`.env.local.example` trae la plantilla, aunque todavía no lista `FIREBASE_SERVICE_ACCOUNT_JSON`,
-`RESEND_API_KEY`, `REPORT_FROM_EMAIL` ni `NEXT_PUBLIC_FIREBASE_VAPID_KEY`; añádalas a mano. Las variables de
-Stripe que aparecen en la plantilla y en el código corresponden a los planes de pago retirados y no hacen falta.
+[.env.local.example](.env.local.example) trae la plantilla completa, agrupada y con valores ficticios. Las
+variables de Stripe no hacen falta: los planes de pago están retirados y su webhook está desactivado.
 
 ## Pruebas
 
 ```bash
 npm test                  # pruebas unitarias y de componentes
 npm run test:rules        # reglas de Firestore contra el emulador
-npm run test:integration  # rutas del servidor contra el emulador
-npm run lint
+npx vitest run --config vitest.integration.config.ts --no-file-parallelism   # integración, en serie
+npm run build             # compilación
 ```
+
+Las pruebas de reglas y de integración necesitan el emulador en marcha
+(`firebase emulators:start --only firestore,auth --project demo-logianalytics-test`, con Java 21 o superior)
+y solo usan datos ficticios. La integración se ejecuta en serie porque varios archivos limpian el mismo
+emulador. `npm run lint` todavía no está configurado. Más detalle en [SETUP.md](SETUP.md#4-pruebas).
 
 ## Publicación
 
 - **Aplicación.** El proyecto de Vercel está conectado a este repositorio: cada rama o pull request genera
-  una vista previa. La producción se publica a mano, con `npm run deploy:prod` o con el procedimiento de
-  publicar sin mover el dominio y promover después que describe
-  [docs/VENTAS_SERVIDOR.md](docs/VENTAS_SERVIDOR.md). El proyecto tiene configurado un paso que puede omitir
-  el build automático de `master`, así que subir a esa rama no garantiza por sí solo una publicación: conviene
-  comprobarlo en Vercel. Los cambios se proponen por pull request.
+  una vista previa. Al integrar en `master`, Vercel puede generar por sí solo el despliegue de producción,
+  pero el proyecto tiene configurado un paso que a veces omite ese build: no dé por hecho ni que se publicó
+  ni que no. Compruebe en Vercel qué pasó y, si hace falta, publique a mano con `npm run deploy:prod` o con
+  el procedimiento de publicar sin mover el dominio y promover después que describe
+  [docs/VENTAS_SERVIDOR.md](docs/VENTAS_SERVIDOR.md). Antes de publicar, anote el despliegue activo para
+  poder volver a él. Los cambios se proponen por pull request.
 - **Reglas de Firestore.** Se publican aparte, con `npx firebase-tools deploy --only firestore:rules,firestore:indexes`.
   Publicar la aplicación no publica las reglas, ni al revés.
 - **Tareas programadas.** `vercel.json` define el reporte mensual y el procesamiento diario de avisos; solo
@@ -451,7 +469,7 @@ Pasos completos, reversión y precauciones: [SETUP.md](SETUP.md).
 
 ## Documentación
 
-- [SETUP.md](SETUP.md): proyecto de Firebase, variables, despliegue en Vercel, reversión y reglas.
+- [SETUP.md](SETUP.md): proyecto de Firebase, variables, emuladores y pruebas, despliegue en Vercel, reversión y reglas.
 - [docs/VENTAS_SERVIDOR.md](docs/VENTAS_SERVIDOR.md): registro de ventas en el servidor, límites, reglas y documentos comerciales.
 - [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md): estado y funcionamiento del aviso por WhatsApp, plantilla, webhook y entorno de pruebas.
 - [PRODUCCION_WHATSAPP.md](PRODUCCION_WHATSAPP.md): pasos para activar un número propio en producción.
