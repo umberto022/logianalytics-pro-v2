@@ -4,10 +4,29 @@
 import type { PaymentStatus } from "@/types";
 
 export type SaleErrorCode =
-  | "operation_mismatch" | "insufficient_stock" | "not_found" | "invalid" | "forbidden" | "unauthenticated" | "network";
+  | "operation_mismatch" | "insufficient_stock" | "price_not_allowed" | "not_found" | "invalid" | "forbidden" | "unauthenticated" | "network";
+
+/** Quién registra la venta. Lo arma la ruta a partir del token y del perfil, nunca del cuerpo. */
+export interface SaleActor {
+  uid: string;
+  name: string;
+  role: "admin" | "ventas";
+}
+
+/** Por qué se rechazó el precio de un producto. Solo precio de lista y descuento: nunca el costo. */
+export interface PriceIssue {
+  inventoryId: string;
+  productName: string;
+  problem: "zero_price" | "below_min" | "above_list" | "no_list_price" | "reason_required";
+  listPrice: number | null;
+  /** Rango que puede cobrar Ventas: de `minPrice` a `maxPrice` (el precio de lista), ambos inclusive. */
+  minPrice: number | null;
+  maxPrice: number | null;
+  maxDiscountPct: number;
+}
 
 export class SaleError extends Error {
-  constructor(message: string, public code: SaleErrorCode) {
+  constructor(message: string, public code: SaleErrorCode, public priceIssues?: PriceIssue[]) {
     super(message);
   }
 }
@@ -45,6 +64,8 @@ export interface SaleOrderParams {
   invoiceDay?: string;
   paymentStatus: PaymentStatus;
   dueDate?: Date;
+  /** Motivo del precio cero (solo Administración). */
+  priceReason?: string;
 }
 
 export interface QuickSaleParams {
@@ -56,9 +77,11 @@ export interface QuickSaleParams {
   zone: string;
   client: string;
   saleDate: Date;
+  /** Motivo del precio cero (solo Administración). */
+  priceReason?: string;
 }
 
-export type SaleFailure = { ok: false; message: string; code?: SaleErrorCode };
+export type SaleFailure = { ok: false; message: string; code?: SaleErrorCode; priceIssues?: PriceIssue[] };
 export type SaleOrderResult =
   | { ok: true; message: string; saleOrderId: string; invoiceNumber: string; ncf: string; alreadyRegistered?: boolean }
   | SaleFailure;
@@ -104,11 +127,14 @@ export function orderHash(p: SaleOrderParams, ncf: string): string {
     r: p.route, z: p.zone, c: p.client,
     rnc: p.clientRnc ?? "", a: p.clientAddress ?? "", ph: p.clientPhone ?? "", em: p.clientEmail ?? "",
     n: p.notes ?? "", ncf, d: p.saleDate.getTime(), ps: p.paymentStatus, due: p.dueDate?.getTime() ?? null,
+    // Solo entra en la huella si viene: una venta sin motivo conserva la huella de siempre.
+    ...(p.priceReason?.trim() ? { pr: p.priceReason.trim() } : {}),
   });
 }
 
 export function quickHash(p: QuickSaleParams): string {
   return operationHash({
     i: p.inventoryId, q: p.quantity, p: p.unitPrice, r: p.route, z: p.zone, c: p.client, d: p.saleDate.getTime(),
+    ...(p.priceReason?.trim() ? { pr: p.priceReason.trim() } : {}),
   });
 }
