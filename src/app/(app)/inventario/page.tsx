@@ -31,7 +31,7 @@ import { listInventoryForRole } from "@/lib/costScopedData";
 import { listPurchaseOrders } from "@/lib/firestore/purchases";
 import { operationIdFor } from "@/lib/stockShared";
 import {
-  getLastConteo, getRecentConteos, submitConteo,
+  getLastConteo, getRecentConteos, submitConteo, ConteoError,
   type ConteoRecord, type ConteoItem,
 } from "@/lib/firestore/conteo";
 import { listSuppliers, type Supplier } from "@/lib/firestore/suppliers";
@@ -1144,6 +1144,8 @@ function ConteoTab({ items, uid, onDone }: {
   const [mode,          setMode]          = useState<"info" | "counting">("info");
   const [counts,        setCounts]        = useState<Record<string, number>>({});
   const [saving,        setSaving]        = useState(false);
+  // Identificador de este conteo: se conserva al reintentar con las mismas cantidades.
+  const operationRef = useRef<{ key: string; id: string } | null>(null);
 
   useEffect(() => {
     Promise.all([getLastConteo(uid), getRecentConteos(uid)])
@@ -1174,14 +1176,18 @@ function ConteoTab({ items, uid, onDone }: {
         countedQty:  counts[i.id] ?? i.currentStock,
         diff:        (counts[i.id] ?? i.currentStock) - i.currentStock,
       }));
-      await submitConteo(uid, conteoItems);
+      const operationId = operationIdFor(
+        operationRef, JSON.stringify(conteoItems.map((c) => [c.inventoryId, c.systemQty, c.countedQty])),
+      );
+      await submitConteo(uid, conteoItems, operationId);
+      operationRef.current = null;
       toast.success("Conteo físico registrado y stock actualizado");
       await Promise.all([getLastConteo(uid), getRecentConteos(uid)])
         .then(([last, hist]) => { setLastConteo(last); setHistory(hist); });
       setMode("info");
       onDone();
-    } catch {
-      toast.error("Error al guardar el conteo");
+    } catch (e) {
+      toast.error(e instanceof ConteoError ? e.message : "Error al guardar el conteo. Reintenta: si ya se guardó, no se duplicará.");
     } finally {
       setSaving(false);
     }
@@ -1382,6 +1388,10 @@ export default function InventarioPage() {
   // Suppliers
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
 
+  // Identificadores de operación (alta e importación): se conservan al reintentar con los mismos datos.
+  const addOperationRef = useRef<{ key: string; id: string } | null>(null);
+  const importOperationRef = useRef<{ key: string; id: string } | null>(null);
+
   const load = useCallback(async () => {
     if (!user) return;
     setLoading(true);
@@ -1411,9 +1421,10 @@ export default function InventarioPage() {
     if (!result.success) { setFormErrors(Object.fromEntries(result.error.issues.map((e) => [e.path.join("."), e.message]))); toast.error("Corrige los errores del formulario"); return; }
     setFormErrors({});
     setSaving(true);
-    const r = await addInventoryItem(workspaceId, result.data);
+    // El id del alta se conserva al reintentar con los mismos datos: no crea el producto dos veces.
+    const r = await addInventoryItem(workspaceId, result.data, operationIdFor(addOperationRef, JSON.stringify(result.data)));
     setSaving(false);
-    if (r.ok) { toast.success(r.message); setForm(EMPTY); await load(); setTab("list"); }
+    if (r.ok) { addOperationRef.current = null; toast.success(r.message); setForm(EMPTY); await load(); setTab("list"); }
     else toast.error(r.message);
   }
 
@@ -1424,7 +1435,10 @@ export default function InventarioPage() {
     if (!result.success) { setFormErrors(Object.fromEntries(result.error.issues.map((e) => [e.path.join("."), e.message]))); toast.error("Corrige los errores del formulario"); return; }
     setFormErrors({});
     setSaving(true);
-    const r = await updateInventoryItem(workspaceId, editing.id, result.data);
+    // Las existencias solo se envían si la persona las cambió: si no, una venta o un ajuste hechos
+    // mientras el formulario estaba abierto se revertirían al guardar otro campo.
+    const { currentStock, ...rest } = result.data;
+    const r = await updateInventoryItem(workspaceId, editing.id, currentStock !== editing.currentStock ? result.data : rest);
     setSaving(false);
     if (r.ok) { toast.success(r.message); setEditing(null); await load(); setTab("list"); }
     else toast.error(r.message);
@@ -1563,9 +1577,19 @@ export default function InventarioPage() {
           return true;
         });
         if (!rows.length) { toast.error("No se encontraron filas válidas"); return; }
-        const { imported, errors } = await bulkAddInventory(workspaceId, rows);
-        toast.success(`${imported} productos importados`);
-        if (errors.length) toast.error(`${errors.length} errores`);
+        // El id de la importación se conserva al reintentar el mismo archivo tras una falla:
+        // los productos que ya entraron no se duplican.
+        const operationId = operationIdFor(importOperationRef, JSON.stringify(rows));
+        const r = await bulkAddInventory(workspaceId, rows, operationId);
+        const entraron = r.imported + r.alreadyImported;
+        if (r.failed === 0) {
+          importOperationRef.current = null;
+          toast.success(`${entraron} productos importados`);
+        } else if (entraron === 0) {
+          toast.error(`No se importó ningún producto. ${r.errors[0] ?? ""}`);
+        } else {
+          toast.error(`Entraron ${entraron} de ${r.total} productos; ${r.failed} no se guardaron. Vuelve a importar el mismo archivo para completar: los que ya entraron no se duplican.`);
+        }
         await load(); setTab("list");
       },
     });

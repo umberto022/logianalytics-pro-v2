@@ -91,10 +91,9 @@ de productos son enteras; las de insumos admiten decimales.
 
 ## Fuera de este cambio
 
-Siguen escribiendo existencias desde el navegador: alta y edición de producto
-(`addInventoryItem`, `updateInventoryItem`), importación CSV (`bulkAddInventory`), conteo físico
-(`submitConteo`), producción (`registerProduction`, ya transaccional) y el ajuste manual de
-insumos (`adjustRawMaterialStock`).
+Alta y edición de producto, importación CSV, conteo físico y ajuste manual de insumos siguen
+escribiendo desde el navegador, ya en una sola transacción cada una: ver
+`docs/INVENTARIO_ESCRITURAS.md`. La producción (`registerProduction`) ya era transaccional.
 
 ## Pruebas
 

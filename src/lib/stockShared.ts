@@ -72,6 +72,11 @@ export const STOCK_MISMATCH_MSG =
 
 export const newStockOperationId = newSaleOperationId;
 
+/** Un `operationId` se usa como parte de ids de documentos: mismo formato que aceptan las rutas del servidor. */
+export function isOperationId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{8,100}$/.test(value);
+}
+
 export function adjustHash(p: StockAdjustParams): string {
   return operationHash({ i: p.inventoryId, d: p.delta, n: p.note, t: p.type });
 }
