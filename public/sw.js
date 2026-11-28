@@ -6,8 +6,8 @@ const CACHE_NAME = "logipro-v6";
 
 // OJO: `cache.addAll` falla entero si UNO solo de estos da 404, y si install
 // falla el SW no se instala. Todo lo que se agregue aquí debe existir de verdad
-// en /public (por eso no está "/icon-192.png", que el manifest declara pero no
-// existe en el repo).
+// en /public (los iconos PNG que declara el manifest ya existen, pero no hace
+// falta precargarlos: el navegador los pide cuando los necesita).
 const STATIC_ASSETS = ["/offline.html", "/manifest.json", "/icon.svg"];
 
 // --- Firebase Cloud Messaging (background push) ---

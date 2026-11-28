@@ -31,7 +31,7 @@ export function useOverdueOrders() {
           if (Notification.permission === "granted") {
             new Notification("⚠️ Orden de compra vencida", {
               body: `OC ${order.orderNumber} de ${order.supplierName} venció sin recibirse.`,
-              icon: "/icons/icon-192.png",
+              icon: "/icon-192.png",
             });
           }
         } else if (!isOverdue) {
