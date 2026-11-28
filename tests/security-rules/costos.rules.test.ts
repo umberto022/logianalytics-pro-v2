@@ -15,7 +15,7 @@ import {
 } from "@firebase/rules-unit-testing";
 import {
   doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection, query, where, orderBy, limit,
-  onSnapshot, Timestamp,
+  onSnapshot, serverTimestamp, Timestamp,
 } from "firebase/firestore";
 import { canSeeCost, canSeeProfit } from "@/lib/costVisibility";
 import type { Department } from "@/types";
@@ -158,7 +158,10 @@ describe("lo que cada rol ya hacía sigue funcionando", () => {
   });
 
   it("Ventas sigue registrando su actividad en la auditoría (solo crear)", async () => {
-    await assertSucceeds(addDoc(collection(as("ventas"), "auditLog", WS, "events"), { action: "customer_add" }));
+    await assertSucceeds(addDoc(collection(as("ventas"), "auditLog", WS, "events"), {
+      action: "customer_add", entityId: "c1", entityName: "Ana", detail: "Sin RNC",
+      actorUid: USERS.ventas, createdAt: serverTimestamp(),
+    }));
     await assertFails(getDocs(collection(as("ventas"), "auditLog", WS, "events")));
   });
 
@@ -171,7 +174,7 @@ describe("lo que cada rol ya hacía sigue funcionando", () => {
     await assertSucceeds(deleteDoc(doc(db, "inventory", WS, "items", "item1")));
   });
 
-  it("Logística sigue leyendo y editando inventario y movimientos, y recibiendo órdenes", async () => {
+  it("Logística sigue leyendo y editando inventario y movimientos, y leyendo órdenes", async () => {
     const db = as("logistica");
     await assertSucceeds(getDoc(doc(db, "inventory", WS, "items", "item1")));
     await assertSucceeds(updateDoc(doc(db, "inventory", WS, "items", "item1"), { currentStock: 15 }));
@@ -179,7 +182,8 @@ describe("lo que cada rol ya hacía sigue funcionando", () => {
     await assertSucceeds(getDocs(collection(db, "inventoryMovements", WS, "records")));
     await assertSucceeds(addDoc(collection(db, "inventoryMovements", WS, "records"), { quantity: 5 }));
     await assertSucceeds(getDoc(doc(db, "purchaseOrders", WS, "orders", "oc1")));
-    await assertSucceeds(updateDoc(doc(db, "purchaseOrders", WS, "orders", "oc1"), { status: "recibida" }));
+    // La recepción la escribe el servidor (/api/compras/recibir): desde el navegador ya no se marca.
+    await assertFails(updateDoc(doc(db, "purchaseOrders", WS, "orders", "oc1"), { status: "recibida" }));
     await assertFails(deleteDoc(doc(db, "inventory", WS, "items", "item1")));
   });
 
@@ -187,7 +191,11 @@ describe("lo que cada rol ya hacía sigue funcionando", () => {
     const db = as("compras");
     await assertSucceeds(getDocs(collection(db, "inventory", WS, "items")));
     await assertSucceeds(getDocs(collection(db, "purchaseOrders", WS, "orders")));
-    await assertSucceeds(setDoc(doc(db, "purchaseOrders", WS, "orders", "oc2"), { orderNumber: "OC-2" }));
+    await assertSucceeds(setDoc(doc(db, "purchaseOrders", WS, "orders", "oc2"), {
+      orderNumber: "OC-2", status: "pendiente", supplierName: "Proveedor 1", total: 100,
+      items: [{ inventoryId: "item1", productName: "Producto 1", qtyOrdered: 1, qtyReceived: 0, unitCost: 100, total: 100 }],
+    }));
+    await assertSucceeds(updateDoc(doc(db, "purchaseOrders", WS, "orders", "oc1"), { note: "Entregar en almacén" }));
     await assertFails(updateDoc(doc(db, "inventory", WS, "items", "item1"), { currentStock: 1 }));
     await assertFails(getDocs(collection(db, "inventoryMovements", WS, "records")));
   });

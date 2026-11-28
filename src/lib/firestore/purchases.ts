@@ -11,6 +11,13 @@ import { STOCK_LIMITS, type ReceiveLine, type StockResult } from "@/lib/stockSha
 const ordersCol = (uid: string) =>
   collection(db, "purchaseOrders", uid, "orders");
 
+/**
+ * Máximo de líneas de una orden creada o editada desde el navegador. Es el número de líneas que
+ * las reglas de Firestore pueden comprobar una por una (docs/REGLAS_RECEPCION_AUDITORIA.md); debe
+ * coincidir con `lineasSinRecepcion` en firestore.rules.
+ */
+export const MAX_ORDER_LINES = 100;
+
 function generateOrderNumber(): string {
   const now = new Date();
   const y   = now.getFullYear().toString().slice(-2);

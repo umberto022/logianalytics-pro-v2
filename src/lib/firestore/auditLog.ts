@@ -1,28 +1,8 @@
-import { collection, addDoc, getDocs, query, orderBy, limit, Timestamp, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { collection, addDoc, getDocs, query, orderBy, limit, serverTimestamp, Timestamp, where } from "firebase/firestore";
+import { auth, db } from "@/lib/firebase";
+import { clipAuditTexts, type AuditAction } from "@/lib/auditActions";
 
-export type AuditAction =
-  | "inventory_add"
-  | "inventory_update"
-  | "inventory_delete"
-  | "stock_adjust"
-  | "purchase_create"
-  | "purchase_update"
-  | "purchase_receive"
-  | "purchase_delete"
-  | "sale_register"
-  | "sales_policy_update"
-  | "customer_add"
-  | "customer_update"
-  | "customer_delete"
-  | "supplier_add"
-  | "supplier_update"
-  | "supplier_delete"
-  | "raw_material_add"
-  | "raw_material_update"
-  | "raw_material_delete"
-  | "raw_material_stock_adjust"
-  | "production_register";
+export type { AuditAction } from "@/lib/auditActions";
 
 export interface AuditEntry {
   id: string;
@@ -30,11 +10,18 @@ export interface AuditEntry {
   entityId: string;
   entityName: string;
   detail: string;
+  /** Quién hizo la acción. Ausente en eventos anteriores a que se guardara este dato. */
+  actorUid?: string;
+  actorName?: string;
+  actorRole?: string;
   createdAt: Timestamp;
 }
 
 const col = (uid: string) => collection(db, "auditLog", uid, "events");
 
+// Eventos que registra el NAVEGADOR. Las reglas de Firestore exigen que `actorUid` sea el usuario
+// con sesión, que la fecha la ponga el servidor y que `action` no sea una de las reservadas al
+// servidor (src/lib/auditActions.ts, docs/REGLAS_RECEPCION_AUDITORIA.md).
 export async function logAudit(
   uid: string,
   action: AuditAction,
@@ -43,12 +30,13 @@ export async function logAudit(
   detail: string
 ): Promise<void> {
   try {
+    const actorUid = auth.currentUser?.uid;
+    if (!actorUid) return;
     await addDoc(col(uid), {
       action,
-      entityId,
-      entityName,
-      detail,
-      createdAt: Timestamp.now(),
+      ...clipAuditTexts(entityId, entityName, detail),
+      actorUid,
+      createdAt: serverTimestamp(),
     });
   } catch {
     // audit failures must never break main flows
