@@ -694,7 +694,8 @@ export default function ConfiguracionPage() {
           </div>
         </div>
 
-        {/* Reportes por email */}
+        {/* Reportes por email — solo Admin (el servidor también lo exige) */}
+        {isAdmin && (
         <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-6 shadow-sm">
           <div className="flex items-center gap-2 mb-4">
             <Mail size={18} className="text-brand-600" />
@@ -718,6 +719,7 @@ export default function ConfiguracionPage() {
               : <><Send size={14} /> Enviarme un reporte de prueba</>}
           </button>
         </div>
+        )}
 
         {/* Audit Log — admin only */}
         {isAdmin && (

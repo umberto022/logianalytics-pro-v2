@@ -1,46 +1,46 @@
-import { NextRequest, NextResponse } from "next/server";
-import { Resend } from "resend";
-import { getAdminDb, getAdminAuth } from "@/lib/firebase-admin";
-import { buildMonthlyReport, buildEmailHtml } from "@/lib/monthlyReport";
+import { NextRequest } from "next/server";
+import { noStoreJson } from "@/lib/noStoreJson";
+import { authorizeCompanyAdmin } from "@/lib/companyAdminAuth";
+import { monthlyReportsEnabled, reportEmailConfigured, sendTestMonthlyReport } from "@/lib/monthlyReportDelivery";
 
-const getResend = () => new Resend(process.env.RESEND_API_KEY);
+export const dynamic = "force-dynamic";
 
-// Called from the Configuración page to send a test report to the current user.
-// Requires Firebase ID token in Authorization header.
+// Vía MANUAL del reporte ("Enviarme un reporte de prueba" en Configuración). Exige el Firebase
+// ID token de un administrador de una empresa activa y envía UN solo correo: al correo de la
+// propia cuenta (el del token), con los datos de SU empresa (`workspaceId` de su perfil). No
+// acepta destinatario ni empresa en la petición, así que no puede usarse para un envío masivo.
+// Respeta el mismo interruptor MONTHLY_REPORTS_ENABLED que la vía programada.
 export async function POST(req: NextRequest) {
-  const token = req.headers.get("authorization")?.replace("Bearer ", "");
-  if (!token) return NextResponse.json({ error: "No token" }, { status: 401 });
-
-  if (!process.env.RESEND_API_KEY) {
-    console.error("Test report error: falta RESEND_API_KEY en las env vars de Vercel");
-    return NextResponse.json({ error: "El envío de emails no está configurado (falta RESEND_API_KEY)" }, { status: 500 });
-  }
-
   try {
-    const auth    = getAdminAuth();
-    const decoded = await auth.verifyIdToken(token);
-    const uid     = decoded.uid;
+    const caller = await authorizeCompanyAdmin(req);
+    if (!caller.ok) return caller.response;
 
-    const db      = getAdminDb();
-    const userDoc = await db.collection("users").doc(uid).get();
-    if (!userDoc.exists) return NextResponse.json({ error: "User not found" }, { status: 404 });
+    if (!monthlyReportsEnabled()) {
+      return noStoreJson({
+        ok: false,
+        skipped: true,
+        reason: "monthly_reports_disabled",
+        error: "El envío de reportes por correo está desactivado. No se envió nada.",
+      }, { status: 503 });
+    }
 
-    const profile     = userDoc.data()!;
-    const email       = profile.email as string;
-    const fullName    = (profile.fullName as string) ?? "";
-    const workspaceId = (profile.workspaceId as string | undefined) ?? uid;
+    if (!reportEmailConfigured()) {
+      console.error("Test report error: falta RESEND_API_KEY en las env vars de Vercel");
+      return noStoreJson({ ok: false, error: "El envío de emails no está configurado." }, { status: 500 });
+    }
 
-    const report = await buildMonthlyReport(db, workspaceId, true); // testMode = current month
-    await getResend().emails.send({
-      from:    process.env.REPORT_FROM_EMAIL ?? "reportes@logianalytics.app",
-      to:      email,
-      subject: `📊 Reporte de prueba — ${report.monthLabel}`,
-      html:    buildEmailHtml(report, fullName),
+    const email = caller.tokenEmail;
+    if (!email) return noStoreJson({ ok: false, error: "Tu cuenta no tiene un correo al que enviar el reporte." }, { status: 400 });
+
+    await sendTestMonthlyReport(caller.db, {
+      workspaceId: caller.workspaceId,
+      to:          email,
+      fullName:    (caller.profile.fullName as string | undefined) ?? "",
     });
 
-    return NextResponse.json({ ok: true, email });
+    return noStoreJson({ ok: true, email });
   } catch (e) {
     console.error("Test report error:", e);
-    return NextResponse.json({ error: String(e) }, { status: 500 });
+    return noStoreJson({ ok: false, error: "No se pudo enviar el reporte. Intenta de nuevo." }, { status: 500 });
   }
 }
