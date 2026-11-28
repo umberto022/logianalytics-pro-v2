@@ -25,6 +25,7 @@ import {
 } from "@/lib/firestore/purchases";
 import { useSuppliers } from "@/hooks/useSuppliers";
 import { purchaseOrderSchema, zodErrors } from "@/lib/schemas";
+import { MAX_ORDER_LINES } from "@/lib/firestore/purchases";
 import { fmtCurrency, fmt } from "@/lib/utils";
 import { usePagination } from "@/hooks/usePagination";
 import { Pagination } from "@/components/ui/Pagination";
@@ -428,6 +429,7 @@ function OrderFormModal({ inventory, rawMaterials, editOrder, preloadItems, prel
       return;
     }
     if (items.length === 0) { toast.error(type === "insumo" ? "Agrega al menos un insumo" : "Agrega al menos un producto"); return; }
+    if (items.length > MAX_ORDER_LINES) { toast.error(`Una orden admite hasta ${MAX_ORDER_LINES} líneas. Divídela en varias órdenes.`); return; }
     setFieldErrors({});
 
     setSaving(true);
@@ -531,7 +533,8 @@ function OrderFormModal({ inventory, rawMaterials, editOrder, preloadItems, prel
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">Estado</label>
                   <select value={fields.status} onChange={setF("status")}
                     className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 bg-white dark:bg-slate-800 dark:text-slate-100">
-                    {(["pendiente","parcial","recibida","cancelada"] as PurchaseOrderStatus[]).map((s) => (
+                    {/* "Parcial" y "Recibida" solo las pone la recepción (servidor): aquí solo se puede cancelar. */}
+                    {(["pendiente","cancelada"] as PurchaseOrderStatus[]).map((s) => (
                       <option key={s} value={s}>{STATUS_META[s].label}</option>
                     ))}
                   </select>
