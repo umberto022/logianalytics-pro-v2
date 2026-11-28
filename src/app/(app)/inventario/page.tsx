@@ -28,6 +28,7 @@ import {
   deleteInventoryItem, bulkAddInventory, listMovements, adjustStock,
 } from "@/lib/firestore/inventory";
 import { listPurchaseOrders } from "@/lib/firestore/purchases";
+import { operationIdFor } from "@/lib/stockShared";
 import {
   getLastConteo, getRecentConteos, submitConteo,
   type ConteoRecord, type ConteoItem,
@@ -415,13 +416,17 @@ function QuickAdjustModal({ item, onClose, onDone }: {
   const [note,  setNote]  = useState("");
   const [type,  setType]  = useState<"purchase" | "adjustment" | "sale">("purchase");
   const [saving, setSaving] = useState(false);
+  // Identificador de este ajuste: se conserva al reintentar con los mismos datos.
+  const operationRef = useRef<{ key: string; id: string } | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!user || delta === 0) return;
     setSaving(true);
     const actualDelta = type === "sale" || (type === "adjustment" && delta < 0) ? -Math.abs(delta) : Math.abs(delta);
-    const r = await adjustStock(workspaceId, item.id, actualDelta, note || "Ajuste manual", type);
+    const finalNote = note || "Ajuste manual";
+    const operationId = operationIdFor(operationRef, JSON.stringify([item.id, actualDelta, finalNote, type]));
+    const r = await adjustStock(workspaceId, item.id, actualDelta, finalNote, type, operationId);
     setSaving(false);
     if (r.ok) { toast.success(r.message); onDone(); onClose(); }
     else toast.error(r.message);

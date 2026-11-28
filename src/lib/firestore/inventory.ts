@@ -7,6 +7,8 @@ import { db } from "@/lib/firebase";
 import type { InventoryItem, InventoryMovement, PriceHistoryEntry } from "@/types";
 import { generateSku } from "@/lib/utils";
 import { logAudit } from "./auditLog";
+import { postStock } from "@/lib/stockClient";
+import type { AdjustMovementType, StockResult } from "@/lib/stockShared";
 
 const itemsCol = (uid: string) =>
   collection(db, "inventory", uid, "items");
@@ -175,39 +177,16 @@ export async function listMovementsByRange(
   return snap.docs.map((d) => ({ id: d.id, ...d.data() } as InventoryMovement));
 }
 
+// El ajuste lo hace el SERVIDOR (/api/inventario/ajustar, Admin SDK): existencias, movimiento y
+// auditoría en una sola transacción. `operationId` identifica el ajuste: reintentar con el mismo
+// id no lo aplica dos veces (ver docs/INVENTARIO_ATOMICO.md).
 export async function adjustStock(
   uid: string,
   itemId: string,
   delta: number,
   note: string,
-  type: InventoryMovement["movementType"],
-  extra?: { serialNumber?: string; batchCode?: string; receiptPhotoUrl?: string; reference?: string }
-): Promise<{ ok: boolean; message: string }> {
-  try {
-    const ref = doc(itemsCol(uid), itemId);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return { ok: false, message: "Producto no encontrado" };
-    const prev = snap.data() as InventoryItem;
-    const newStock = Math.max(0, prev.currentStock + delta);
-    const now = Timestamp.now();
-    await updateDoc(ref, { currentStock: newStock, updatedAt: now });
-    await addDoc(movementsCol(uid), {
-      inventoryId: itemId,
-      sku: prev.sku,
-      productName: prev.name,
-      movementType: type,
-      quantity: delta,
-      reference: extra?.reference ?? "",
-      note,
-      serialNumber: extra?.serialNumber ?? "",
-      batchCode: extra?.batchCode ?? "",
-      receiptPhotoUrl: extra?.receiptPhotoUrl ?? "",
-      createdAt: now,
-    });
-    void logAudit(uid, "stock_adjust", itemId, prev.name, `${type}: ${delta > 0 ? "+" : ""}${delta} → ${newStock} uds. ${note ? `(${note})` : ""}`);
-    return { ok: true, message: `Stock actualizado: ${newStock} unidades` };
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : "Error desconocido";
-    return { ok: false, message: msg };
-  }
+  type: AdjustMovementType,
+  operationId: string
+): Promise<StockResult> {
+  return postStock("/api/inventario/ajustar", { workspaceId: uid, operationId, inventoryId: itemId, delta, note, type });
 }
