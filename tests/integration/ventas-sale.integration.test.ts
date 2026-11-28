@@ -508,7 +508,8 @@ describe("precio de venta validado en el servidor", () => {
 
     expect(await adminStock(WS, "P1")).toBe(6);                 // 10 − 3 − 1
     expect(await adminCount("sales", WS)).toBe(3);              // la anterior + 2 nuevas
-    expect(await adminCount("inventoryMovements", WS)).toBe(2);
+    // Por id y no por conteo: si algo sobra o falta, el fallo dice exactamente qué movimiento.
+    expect((await admin().collection("inventoryMovements").doc(WS).collection("records").get()).docs.map((d) => d.id).sort()).toEqual(["op-rep-0001_m0", "op-rep-q001_m0"]);
     expect((await auditEvents(WS)).map((e) => e.id).sort()).toEqual(["venta_op-rep-0001", "venta_op-rep-q001"]);
 
     // Bajar la política después no reescribe lo vendido, y el reintento sigue devolviendo la venta original.
