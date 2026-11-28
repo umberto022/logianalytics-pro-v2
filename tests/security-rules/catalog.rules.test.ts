@@ -1,4 +1,5 @@
-// Pruebas de firestore.rules contra el emulador de Firestore (127.0.0.1:8080).
+// Pruebas de firestore.rules contra el emulador de Firestore (host y puerto de
+// FIRESTORE_EMULATOR_HOST; 127.0.0.1:8080 si no está definida).
 // Requiere: `firebase emulators:start --only firestore --project demo-logianalytics-test`
 // corriendo en paralelo. Ejecutar con `npm run test:rules`.
 //
@@ -20,6 +21,7 @@ import {
 import { doc, getDoc, setDoc, updateDoc, collection, addDoc, Timestamp } from "firebase/firestore";
 
 const PROJECT_ID = "demo-logianalytics-test";
+const [EMULATOR_HOST, EMULATOR_PORT] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080").split(":");
 let testEnv: RulesTestEnvironment;
 
 beforeAll(async () => {
@@ -27,8 +29,8 @@ beforeAll(async () => {
     projectId: PROJECT_ID,
     firestore: {
       rules: readFileSync("firestore.rules", "utf8"),
-      host: "127.0.0.1",
-      port: 8080,
+      host: EMULATOR_HOST,
+      port: Number(EMULATOR_PORT),
     },
   });
 });

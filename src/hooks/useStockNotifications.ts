@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { collection, onSnapshot } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 import { useRole } from "@/hooks/useRole";
+import { useInventory } from "@/hooks/useInventory";
 import { getStockStatus } from "@/lib/utils";
 import { isPushEnabled, sendStockNotification } from "@/lib/notifications";
 import { getCurrentFcmToken } from "@/lib/fcm";
@@ -32,12 +33,29 @@ async function pushToWorkspace(item: InventoryItem) {
 }
 
 export function useStockNotifications() {
-  const { workspaceId, can } = useRole();
+  const { workspaceId, can, canSeeCost } = useRole();
+  const canViewInv = can("inventario").canView;
   // Track which items we've already notified so we don't spam on every render
   const notifiedRef = useRef<Set<string>>(new Set());
 
+  const check = (item: InventoryItem) => {
+    if (getStockStatus(item) === "critical") {
+      if (!notifiedRef.current.has(item.id)) {
+        notifiedRef.current.add(item.id);
+        sendStockNotification(item.name, item.currentStock, item.minStock);
+        pushToWorkspace(item);
+      }
+    } else {
+      // Stock recovered — allow notifying again if it drops again
+      notifiedRef.current.delete(item.id);
+    }
+  };
+  const checkRef = useRef(check);
+  checkRef.current = check;
+
+  // Perfiles que ven el costo: escucha en tiempo real sobre los documentos de inventario.
   useEffect(() => {
-    if (!workspaceId || !can("inventario").canView) return;
+    if (!workspaceId || !canViewInv || !canSeeCost) return;
 
     const col = collection(db, "inventory", workspaceId, "items");
 
@@ -46,23 +64,22 @@ export function useStockNotifications() {
 
       snap.docChanges().forEach((change) => {
         if (change.type !== "added" && change.type !== "modified") return;
-
-        const item = { id: change.doc.id, ...change.doc.data() } as InventoryItem;
-        const status = getStockStatus(item);
-
-        if (status === "critical") {
-          if (!notifiedRef.current.has(item.id)) {
-            notifiedRef.current.add(item.id);
-            sendStockNotification(item.name, item.currentStock, item.minStock);
-            pushToWorkspace(item);
-          }
-        } else {
-          // Stock recovered — allow notifying again if it drops again
-          notifiedRef.current.delete(item.id);
-        }
+        checkRef.current({ id: change.doc.id, ...change.doc.data() } as InventoryItem);
       });
+    }, (e) => {
+      // Sin permiso o sin conexión: las notificaciones son opcionales, no se muestra error.
+      console.warn("useStockNotifications:", e.code);
     });
 
     return () => unsub();
-  }, [workspaceId, can]);
+  }, [workspaceId, canViewInv, canSeeCost]);
+
+  // Perfiles que NO ven el costo: no abren un listener sobre los documentos completos (las
+  // reglas se lo niegan). Revisan la lista sin costo que ya carga la app (useInventory, caché
+  // compartido) cada vez que se refresca, por ejemplo tras registrar una venta.
+  const { items } = useInventory(!!workspaceId && canViewInv && !canSeeCost);
+  useEffect(() => {
+    if (canSeeCost || !canViewInv || !isPushEnabled()) return;
+    items.forEach((item) => checkRef.current(item));
+  }, [items, canSeeCost, canViewInv]);
 }

@@ -207,6 +207,10 @@ export interface Sale {
   catalogDiscountPct?: number;
   /** Solo en ventas del catálogo: precio unitario de la solicitud antes del descuento. `unitPrice` y `totalRevenue` son netos. */
   grossUnitPrice?: number;
+  /** Solo en ventas del catálogo: parte del descuento de la solicitud que corresponde a esta línea, en centavos. */
+  catalogDiscountCents?: number;
+  /** Día calendario de la venta (AAAA-MM-DD) en la zona horaria de la empresa. Lo guarda el servidor; las ventas anteriores no lo tienen. */
+  saleDay?: string;
   registeredBy?: { uid: string; name: string; role: "admin" | "ventas" };
   registeredAt?: Timestamp;
   /** Presentes solo si esta venta vino de una CatalogQuote (ver [[project-logianalytics-insumos]]) — ventas normales nunca los llenan. */

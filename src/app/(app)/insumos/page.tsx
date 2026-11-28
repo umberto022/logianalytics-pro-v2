@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import {
@@ -17,6 +17,7 @@ import { registerProduction, listProductionRecords } from "@/lib/firestore/produ
 import { useRawMaterials, useInvalidateRawMaterials } from "@/hooks/useRawMaterials";
 import { useInventory, useInvalidateInventory } from "@/hooks/useInventory";
 import { rawMaterialSchema, zodErrors } from "@/lib/schemas";
+import { operationIdFor } from "@/lib/stockShared";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -63,6 +64,7 @@ export default function InsumosPage() {
   const [adjustDelta, setAdjustDelta] = useState("");
   const [adjustNote, setAdjustNote] = useState("");
   const [adjustSaving, setAdjustSaving] = useState(false);
+  const adjustOperationRef = useRef<{ key: string; id: string } | null>(null);
 
   function openAdd() {
     setEditing(null);
@@ -122,9 +124,12 @@ export default function InsumosPage() {
     const delta = Number(adjustDelta);
     if (!delta) { toast.error("Ingresa una cantidad distinta de 0"); return; }
     setAdjustSaving(true);
-    const r = await adjustRawMaterialStock(workspaceId, adjusting.id, delta, adjustNote || "Ajuste manual");
+    const note = adjustNote || "Ajuste manual";
+    // El id del ajuste se conserva al reintentar con los mismos datos: no se aplica dos veces.
+    const operationId = operationIdFor(adjustOperationRef, JSON.stringify([adjusting.id, delta, note]));
+    const r = await adjustRawMaterialStock(workspaceId, adjusting.id, delta, note, "ajuste", "", operationId);
     setAdjustSaving(false);
-    if (r.ok) { toast.success(r.message); invalidateRaw(); setAdjusting(null); }
+    if (r.ok) { adjustOperationRef.current = null; toast.success(r.message); invalidateRaw(); setAdjusting(null); }
     else toast.error(r.message);
   }
 

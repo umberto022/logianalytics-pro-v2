@@ -22,7 +22,7 @@ export function sendStockNotification(productName: string, currentStock: number,
 
   new Notification("⚠️ Stock crítico — LogiAnalytics Pro", {
     body: `${productName}: ${currentStock} uds (mín. ${minStock})`,
-    icon: "/favicon.ico",
+    icon: "/icon-192.png",
     tag: `stock-${productName}`,
   });
 }

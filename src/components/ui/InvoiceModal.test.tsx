@@ -79,3 +79,28 @@ describe("InvoiceModal como documento no fiscal", () => {
     expect(screen.getAllByText(/No es un comprobante fiscal/).length).toBeGreaterThan(0);
   });
 });
+
+describe("InvoiceModal: ganancia y margen solo para quien puede verlos", () => {
+  it("por defecto no muestra ganancia ni margen, ni en pantalla ni al imprimir", () => {
+    render(<InvoiceModal data={base} onClose={() => {}} />);
+    expect(screen.queryByText(/Ganancia estimada/)).toBeNull();
+    expect(screen.queryByText(/margen/i)).toBeNull();
+    const html = printedHtml();
+    expect(html).not.toMatch(/ganancia|margen|costo/i);
+  });
+
+  it("sin costo en las líneas (perfil sin acceso) tampoco muestra nada", () => {
+    const sinCosto: InvoiceData = { ...base, items: [{ name: "Llavero", sku: "LL-1", category: "Religiosos", quantity: 2, unitPrice: 500 }] };
+    render(<InvoiceModal data={sinCosto} onClose={() => {}} />);
+    expect(screen.queryByText(/Ganancia estimada/)).toBeNull();
+    expect(screen.getAllByText("TOTAL").length).toBeGreaterThan(0);
+  });
+
+  it("con showProfit muestra la nota interna en pantalla, pero nunca la imprime", () => {
+    render(<InvoiceModal data={base} onClose={() => {}} showProfit />);
+    expect(screen.getByText(/Ganancia estimada/)).toBeTruthy();
+    expect(screen.getByText(/60\.0% margen/)).toBeTruthy();
+    const html = printedHtml();
+    expect(html).not.toMatch(/ganancia|margen/i);
+  });
+});

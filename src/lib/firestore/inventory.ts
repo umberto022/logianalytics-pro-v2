@@ -1,18 +1,34 @@
 import {
-  collection, doc, getDocs, addDoc, updateDoc, deleteDoc,
+  collection, doc, getDocs, deleteDoc,
   query, where, orderBy, limit, arrayUnion,
-  Timestamp, writeBatch, getDoc,
+  Timestamp, runTransaction, getDoc,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import type { InventoryItem, InventoryMovement, PriceHistoryEntry } from "@/types";
 import { generateSku } from "@/lib/utils";
 import { logAudit } from "./auditLog";
+import { postStock } from "@/lib/stockClient";
+import { isOperationId, type AdjustMovementType, type StockResult } from "@/lib/stockShared";
 
 const itemsCol = (uid: string) =>
   collection(db, "inventory", uid, "items");
 
 const movementsCol = (uid: string) =>
   collection(db, "inventoryMovements", uid, "records");
+
+// Alta, edición e importación escriben existencias y movimiento en UNA transacción del SDK cliente
+// (ver docs/INVENTARIO_ESCRITURAS.md). Más intentos que los 5 por defecto: estas transacciones
+// compiten con ventas, ajustes y recepciones del servidor sobre el mismo producto.
+const TX_OPTIONS = { maxAttempts: 10 } as const;
+
+/** Productos por lote en la importación CSV: por producto, 1 lectura y hasta 2 escrituras en la transacción. */
+export const IMPORT_CHUNK = 50;
+
+const OPERATION_ID_MSG = "Identificador de operación no válido";
+
+function stockValido(n: unknown): n is number {
+  return typeof n === "number" && Number.isFinite(n) && n >= 0;
+}
 
 export async function listInventory(uid: string): Promise<InventoryItem[]> {
   const snap = await getDocs(itemsCol(uid));
@@ -21,28 +37,43 @@ export async function listInventory(uid: string): Promise<InventoryItem[]> {
     .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
 }
 
+/**
+ * Alta de producto: el producto y su movimiento de stock inicial se guardan juntos (o ninguno).
+ * `operationId` (opcional) identifica el alta: el producto se crea con ese id y un reintento con
+ * el mismo id no crea un segundo producto ni un segundo movimiento.
+ */
 export async function addInventoryItem(
   uid: string,
-  data: Omit<InventoryItem, "id" | "sku" | "updatedAt">
+  data: Omit<InventoryItem, "id" | "sku" | "updatedAt">,
+  operationId?: string
 ): Promise<{ ok: boolean; message: string; id?: string }> {
   try {
+    if (operationId !== undefined && !isOperationId(operationId)) return { ok: false, message: OPERATION_ID_MSG };
+    if (!stockValido(data.currentStock)) return { ok: false, message: "El stock inicial debe ser un número igual o mayor que 0" };
+
+    const ref = operationId ? doc(itemsCol(uid), operationId) : doc(itemsCol(uid));
     const sku = generateSku(data.category, data.name);
     const now = Timestamp.now();
-    const ref = await addDoc(itemsCol(uid), { ...data, sku, updatedAt: now });
 
-    if (data.currentStock > 0) {
-      await addDoc(movementsCol(uid), {
-        inventoryId: ref.id,
-        sku,
-        productName: data.name,
-        movementType: "purchase",
-        quantity: data.currentStock,
-        reference: "",
-        note: "Stock inicial",
-        createdAt: now,
-      });
-    }
-    void logAudit(uid, "inventory_add", ref.id, data.name, `Stock inicial: ${data.currentStock}`);
+    const created = await runTransaction(db, async (tx) => {
+      if ((await tx.get(ref)).exists()) return false; // reintento de un alta que ya se guardó
+      tx.set(ref, { ...data, sku, updatedAt: now });
+      if (data.currentStock > 0) {
+        tx.set(doc(movementsCol(uid), `${ref.id}_m0`), {
+          inventoryId: ref.id,
+          sku,
+          productName: data.name,
+          movementType: "purchase",
+          quantity: data.currentStock,
+          reference: "",
+          note: "Stock inicial",
+          createdAt: now,
+        });
+      }
+      return true;
+    }, TX_OPTIONS);
+
+    if (created) void logAudit(uid, "inventory_add", ref.id, data.name, `Stock inicial: ${data.currentStock}`);
     return { ok: true, message: `'${data.name}' agregado`, id: ref.id };
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : "Error desconocido";
@@ -50,47 +81,61 @@ export async function addInventoryItem(
   }
 }
 
+/**
+ * Edición de producto en una transacción. Si `data.currentStock` viene, FIJA las existencias a
+ * ese valor y el movimiento registra exactamente `valor − existencias leídas en la transacción`
+ * (no las que el formulario tenía al abrirse). Sin diferencia no hay movimiento, así que repetir
+ * la misma edición no duplica nada.
+ */
 export async function updateInventoryItem(
   uid: string,
   itemId: string,
   data: Partial<Omit<InventoryItem, "id" | "sku">>
 ): Promise<{ ok: boolean; message: string }> {
   try {
+    if (data.currentStock !== undefined && !stockValido(data.currentStock)) {
+      return { ok: false, message: "Las existencias deben ser un número igual o mayor que 0" };
+    }
     const ref = doc(itemsCol(uid), itemId);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return { ok: false, message: "Producto no encontrado" };
-
-    const prev = snap.data() as InventoryItem;
     const now = Timestamp.now();
 
-    if (data.currentStock !== undefined && data.currentStock !== prev.currentStock) {
-      const diff = data.currentStock - prev.currentStock;
-      await addDoc(movementsCol(uid), {
-        inventoryId: itemId,
-        sku: prev.sku,
-        productName: prev.name,
-        movementType: diff > 0 ? "purchase" : "adjustment",
-        quantity: diff,
-        reference: "",
-        note: "Ajuste manual",
-        createdAt: now,
+    const result = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return null;
+      const prev = snap.data() as InventoryItem;
+
+      if (data.currentStock !== undefined && data.currentStock !== prev.currentStock) {
+        const diff = data.currentStock - prev.currentStock;
+        tx.set(doc(movementsCol(uid)), {
+          inventoryId: itemId,
+          sku: prev.sku,
+          productName: prev.name,
+          movementType: diff > 0 ? "purchase" : "adjustment",
+          quantity: diff,
+          reference: "",
+          note: "Ajuste manual",
+          createdAt: now,
+        });
+      }
+
+      const priceChanged =
+        (data.unitCost !== undefined && data.unitCost !== prev.unitCost) ||
+        (data.salePrice !== undefined && data.salePrice !== prev.salePrice);
+
+      const priceEntry: PriceHistoryEntry | null = priceChanged
+        ? { date: now, unitCost: data.unitCost ?? prev.unitCost, salePrice: data.salePrice ?? prev.salePrice }
+        : null;
+
+      tx.update(ref, {
+        ...data,
+        updatedAt: now,
+        ...(priceEntry ? { priceHistory: arrayUnion(priceEntry) } : {}),
       });
-    }
+      return { name: prev.name, priceChanged };
+    }, TX_OPTIONS);
 
-    const priceChanged =
-      (data.unitCost !== undefined && data.unitCost !== prev.unitCost) ||
-      (data.salePrice !== undefined && data.salePrice !== prev.salePrice);
-
-    const priceEntry: PriceHistoryEntry | null = priceChanged
-      ? { date: now, unitCost: data.unitCost ?? prev.unitCost, salePrice: data.salePrice ?? prev.salePrice }
-      : null;
-
-    await updateDoc(ref, {
-      ...data,
-      updatedAt: now,
-      ...(priceEntry ? { priceHistory: arrayUnion(priceEntry) } : {}),
-    });
-    void logAudit(uid, "inventory_update", itemId, prev.name, priceChanged ? "Precios actualizados" : "Datos actualizados");
+    if (!result) return { ok: false, message: "Producto no encontrado" };
+    void logAudit(uid, "inventory_update", itemId, result.name, result.priceChanged ? "Precios actualizados" : "Datos actualizados");
     return { ok: true, message: "Actualizado" };
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : "Error desconocido";
@@ -114,32 +159,81 @@ export async function deleteInventoryItem(
   }
 }
 
+export interface BulkImportResult {
+  /** Productos creados en ESTA llamada. */
+  imported: number;
+  /** Productos que ya existían de un intento anterior de la misma importación (no se tocan). */
+  alreadyImported: number;
+  /** Productos que no entraron (lotes que fallaron). */
+  failed: number;
+  /** Filas recibidas. */
+  total: number;
+  errors: string[];
+}
+
+/**
+ * Importación CSV por lotes de IMPORT_CHUNK productos. Cada lote es una transacción: sus productos
+ * entran todos, cada uno con su movimiento "Stock inicial" si trae existencias, o no entra ninguno.
+ * Si alguna fila no es válida no se importa nada. Los ids salen de `operationId`
+ * (`<op>_p<fila>` y `<op>_p<fila>_m0`): reintentar la MISMA importación (mismas filas, mismo id)
+ * completa los lotes que faltaron sin duplicar ni pisar los productos que ya entraron.
+ */
 export async function bulkAddInventory(
   uid: string,
-  rows: Omit<InventoryItem, "id" | "sku" | "updatedAt">[]
-): Promise<{ imported: number; errors: string[] }> {
-  const errors: string[] = [];
-  let imported = 0;
-  const CHUNK = 400;
+  rows: Omit<InventoryItem, "id" | "sku" | "updatedAt">[],
+  operationId: string
+): Promise<BulkImportResult> {
+  const out: BulkImportResult = { imported: 0, alreadyImported: 0, failed: 0, total: rows.length, errors: [] };
+  if (!isOperationId(operationId)) return { ...out, failed: rows.length, errors: [OPERATION_ID_MSG] };
 
-  for (let i = 0; i < rows.length; i += CHUNK) {
-    const batch = writeBatch(db);
-    const chunk = rows.slice(i, i + CHUNK);
-    chunk.forEach((row) => {
-      const sku = generateSku(row.category, row.name);
-      const ref = doc(itemsCol(uid));
-      batch.set(ref, { ...row, sku, updatedAt: Timestamp.now() });
-      imported++;
-    });
+  rows.forEach((row, i) => {
+    const fila = `Fila ${i + 1}`;
+    if (!row || typeof row.name !== "string" || !row.name.trim()) out.errors.push(`${fila}: falta el nombre del producto`);
+    else if (typeof row.category !== "string" || !row.category.trim()) out.errors.push(`${fila} (${row.name}): falta la categoría`);
+    else if (!stockValido(row.currentStock)) out.errors.push(`${fila} (${row.name}): el stock debe ser un número igual o mayor que 0`);
+    else if (Object.values(row).some((v) => v === undefined || (typeof v === "number" && !Number.isFinite(v)))) {
+      out.errors.push(`${fila} (${row.name}): tiene un valor vacío o no numérico`);
+    }
+  });
+  if (out.errors.length) return { ...out, failed: rows.length };
+
+  for (let start = 0; start < rows.length; start += IMPORT_CHUNK) {
+    const chunk = rows.slice(start, start + IMPORT_CHUNK);
+    const refs = chunk.map((_, j) => doc(itemsCol(uid), `${operationId}_p${start + j}`));
     try {
-      await batch.commit();
+      const created = await runTransaction(db, async (tx) => {
+        const snaps = await Promise.all(refs.map((r) => tx.get(r)));
+        const now = Timestamp.now();
+        let n = 0;
+        chunk.forEach((row, j) => {
+          if (snaps[j].exists()) return; // ya entró en un intento anterior: no se pisa (puede haberse vendido)
+          const sku = generateSku(row.category, row.name);
+          tx.set(refs[j], { ...row, sku, updatedAt: now });
+          if (row.currentStock > 0) {
+            tx.set(doc(movementsCol(uid), `${refs[j].id}_m0`), {
+              inventoryId: refs[j].id,
+              sku,
+              productName: row.name,
+              movementType: "purchase",
+              quantity: row.currentStock,
+              reference: "",
+              note: "Stock inicial (importación CSV)",
+              createdAt: now,
+            });
+          }
+          n++;
+        });
+        return n;
+      }, TX_OPTIONS);
+      out.imported += created;
+      out.alreadyImported += chunk.length - created;
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Error de batch";
-      errors.push(msg);
-      imported -= chunk.length;
+      const msg = e instanceof Error ? e.message : "Error de lote";
+      out.failed += chunk.length;
+      out.errors.push(`Filas ${start + 1} a ${start + chunk.length}: ${msg}`);
     }
   }
-  return { imported, errors };
+  return out;
 }
 
 export async function listMovements(
@@ -175,39 +269,16 @@ export async function listMovementsByRange(
   return snap.docs.map((d) => ({ id: d.id, ...d.data() } as InventoryMovement));
 }
 
+// El ajuste lo hace el SERVIDOR (/api/inventario/ajustar, Admin SDK): existencias, movimiento y
+// auditoría en una sola transacción. `operationId` identifica el ajuste: reintentar con el mismo
+// id no lo aplica dos veces (ver docs/INVENTARIO_ATOMICO.md).
 export async function adjustStock(
   uid: string,
   itemId: string,
   delta: number,
   note: string,
-  type: InventoryMovement["movementType"],
-  extra?: { serialNumber?: string; batchCode?: string; receiptPhotoUrl?: string; reference?: string }
-): Promise<{ ok: boolean; message: string }> {
-  try {
-    const ref = doc(itemsCol(uid), itemId);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return { ok: false, message: "Producto no encontrado" };
-    const prev = snap.data() as InventoryItem;
-    const newStock = Math.max(0, prev.currentStock + delta);
-    const now = Timestamp.now();
-    await updateDoc(ref, { currentStock: newStock, updatedAt: now });
-    await addDoc(movementsCol(uid), {
-      inventoryId: itemId,
-      sku: prev.sku,
-      productName: prev.name,
-      movementType: type,
-      quantity: delta,
-      reference: extra?.reference ?? "",
-      note,
-      serialNumber: extra?.serialNumber ?? "",
-      batchCode: extra?.batchCode ?? "",
-      receiptPhotoUrl: extra?.receiptPhotoUrl ?? "",
-      createdAt: now,
-    });
-    void logAudit(uid, "stock_adjust", itemId, prev.name, `${type}: ${delta > 0 ? "+" : ""}${delta} → ${newStock} uds. ${note ? `(${note})` : ""}`);
-    return { ok: true, message: `Stock actualizado: ${newStock} unidades` };
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : "Error desconocido";
-    return { ok: false, message: msg };
-  }
+  type: AdjustMovementType,
+  operationId: string
+): Promise<StockResult> {
+  return postStock("/api/inventario/ajustar", { workspaceId: uid, operationId, inventoryId: itemId, delta, note, type });
 }

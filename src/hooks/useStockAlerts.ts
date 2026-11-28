@@ -1,18 +1,16 @@
-import { useEffect, useState } from "react";
+import { useMemo } from "react";
 import { useRole } from "@/hooks/useRole";
-import { listInventory } from "@/lib/firestore/inventory";
+import { useInventory } from "@/hooks/useInventory";
 import { getStockStatus } from "@/lib/utils";
 
+// Usa el mismo caché de inventario que el resto de la app (useInventory elige la fuente según
+// el rol), así el contador no hace una lectura propia ni depende del acceso directo a Firestore.
 export function useStockAlerts() {
-  const { workspaceId, can } = useRole();
-  const [criticalCount, setCriticalCount] = useState(0);
+  const { can } = useRole();
+  const { items } = useInventory(can("inventario").canView);
 
-  useEffect(() => {
-    if (!workspaceId || !can("inventario").canView) return;
-    listInventory(workspaceId).then((items) => {
-      setCriticalCount(items.filter((i) => getStockStatus(i) === "critical").length);
-    });
-  }, [workspaceId, can]);
-
-  return criticalCount;
+  return useMemo(
+    () => items.filter((i) => getStockStatus(i) === "critical").length,
+    [items]
+  );
 }

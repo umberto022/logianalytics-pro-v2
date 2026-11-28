@@ -2,17 +2,20 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRole } from "@/hooks/useRole";
-import { getSales } from "@/lib/firestore/sales";
+import { getSalesForRole } from "@/lib/costScopedData";
 import type { Period } from "@/types";
 
 export const SALES_KEY = (uid: string, period: Period) => ["sales", uid, period];
 
 export function useSales(period: Period, enabled: boolean = true) {
-  const { workspaceId } = useRole();
+  const { workspaceId, role, canSeeProfit } = useRole();
 
+  // La fuente depende del rol: Firestore directo para quien ve la ganancia, lista del servidor
+  // sin costo ni ganancia para quien no (ver src/lib/costScopedData.ts). La fuente va al final
+  // de la clave para que un cambio de cuenta no reutilice la lista de otro perfil.
   const query = useQuery({
-    queryKey:  SALES_KEY(workspaceId, period),
-    queryFn:   () => getSales(workspaceId, period),
+    queryKey:  [...SALES_KEY(workspaceId, period), canSeeProfit ? "completo" : "sin-costo"],
+    queryFn:   () => getSalesForRole(workspaceId, role, period),
     enabled:   !!workspaceId && enabled,
     staleTime: 60 * 1000,
   });

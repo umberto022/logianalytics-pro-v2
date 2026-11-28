@@ -111,21 +111,26 @@ service cloud.firestore {
         request.resource.data.ownerId == resource.data.ownerId;
     }
 
-    // Inventory: Logística crea/edita; Ventas reads (to know what's sellable);
-    // Compras reads (to look up products/stock while building purchase orders).
+    // Inventory: Logística crea/edita; Compras reads (to look up products/stock
+    // while building purchase orders). El documento completo incluye el costo
+    // (unitCost, priceHistory): solo lo leen los roles que ven el costo
+    // (src/lib/costVisibility.ts). Ventas NO lo lee desde el navegador: recibe
+    // existencias y precio de lista del servidor (/api/inventario/lista, Admin SDK).
     // Eliminar queda solo para Admin — coincide con el AdminButton de
     // inventario/page.tsx; separado de create/update porque el keyword `write`
     // de Firestore Rules cubre create+update+delete juntos, y sin este split
     // Logística podría borrar un producto llamando al SDK directo, saltándose
     // el botón deshabilitado en la UI.
     match /inventory/{workspaceId}/items/{itemId} {
-      allow read: if roleIn(workspaceId, ['admin', 'logistica', 'ventas', 'compras']);
+      allow read: if roleIn(workspaceId, ['admin', 'logistica', 'compras']);
       allow create, update: if roleIn(workspaceId, ['admin', 'logistica']);
       allow delete: if roleIn(workspaceId, ['admin']);
     }
 
+    // Los movimientos pueden llevar el costo real en la nota (producción propia):
+    // solo los leen roles que ven el costo. Ninguna pantalla de Ventas los usa.
     match /inventoryMovements/{workspaceId}/records/{movId} {
-      allow read: if roleIn(workspaceId, ['admin', 'logistica', 'ventas']);
+      allow read: if roleIn(workspaceId, ['admin', 'logistica']);
       allow write: if roleIn(workspaceId, ['admin', 'logistica']);
     }
 
@@ -133,24 +138,106 @@ service cloud.firestore {
     // servidor con el Admin SDK en /api/ventas/registrar: Ventas NO escribe inventario ni
     // movimientos desde el navegador.
 
-    // Ventas lee las ventas y solo puede cambiar el estado de pago de una existente
-    // (updateSalePaymentStatus); no crea, no reescribe cantidades ni importes ya registrados
-    // y no borra. Las ventas nuevas las crea el servidor (/api/ventas/registrar, Admin SDK)
-    // o Admin. Admin conserva control total.
+    // El documento de una venta incluye costo y ganancia (unitCost, totalCost, profit): solo
+    // lo lee Admin, el único rol que ve la ganancia (src/lib/costVisibility.ts). Ventas recibe
+    // su historial sin esos campos del servidor (/api/ventas/lista, Admin SDK) y solo puede
+    // cambiar el estado de pago de una venta existente (updateSalePaymentStatus); no crea, no
+    // reescribe cantidades ni importes ya registrados y no borra. Las ventas nuevas las crea el
+    // servidor (/api/ventas/registrar, Admin SDK) o Admin. Admin conserva control total.
     match /sales/{workspaceId}/records/{saleId} {
-      allow read: if roleIn(workspaceId, ['admin', 'ventas']);
+      allow read: if roleIn(workspaceId, ['admin']);
       allow write: if roleIn(workspaceId, ['admin']);
       allow update: if roleIn(workspaceId, ['ventas']) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentStatus', 'updatedAt']);
     }
 
-    // Purchase orders: Compras creates/manages, Logística receives — both can
-    // create/update; the finer-grained "who does what" split is enforced in the
-    // UI, not here. Eliminar queda solo para Admin (ver nota de Inventory arriba
-    // sobre por qué delete va separado) — coincide con el AdminButton de compras/page.tsx.
+    // Órdenes de compra. Compras las crea y gestiona; la RECEPCIÓN (estado "parcial"/"recibida",
+    // cantidades recibidas por línea, fecha de recepción y marcas de operación) la escribe solo
+    // el servidor (/api/compras/recibir, Admin SDK), en la misma transacción que la entrada de
+    // existencias y sus movimientos. Desde el navegador, para cualquier rol (Administración
+    // incluida), una orden:
+    //  - nace "pendiente", sin nada recibido y sin campos de recepción;
+    //  - solo se edita mientras sigue "pendiente", y solo puede pasar a "cancelada";
+    //  - si se cambian sus líneas, la orden no puede tener marcas de recepción y todas las
+    //    líneas deben quedar con cantidad recibida 0.
+    // Las líneas se comprueban por índice, hasta 100 por orden: una orden con más líneas no se
+    // puede crear ni cambiar de líneas desde el navegador (sí recibirse, cancelarse y editarse
+    // en sus demás datos).
+    // Eliminar queda solo para Admin. Ver docs/REGLAS_RECEPCION_AUDITORIA.md.
+    function ordenCamposEditables() {
+      return ['supplierId', 'supplierName', 'supplierRnc', 'supplierPhone', 'supplierEmail', 'note',
+        'expectedDate', 'status', 'orderType', 'items', 'subtotal', 'tax', 'total', 'updatedAt'];
+    }
+
+    // Comprobación por índice de que NINGUNA línea tiene cantidad recibida. Las reglas no recorren
+    // listas, así que se mira cada posición, en bloques de 20. Para que el último bloque (incompleto)
+    // no lea posiciones que no existen, la lista se completa con líneas de relleno en cero.
+    // Cada evaluación de reglas admite un número limitado de expresiones: con este esquema caben
+    // 100 líneas con margen (tests/security-rules/recepcion-auditoria.rules.test.ts lo comprueba).
+    function lineasRelleno() {
+      return [{'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}, {'qtyReceived': 0}];
+    }
+
+    function lineasEnCero0(l) {
+      return [l[0].qtyReceived, l[1].qtyReceived, l[2].qtyReceived, l[3].qtyReceived, l[4].qtyReceived, l[5].qtyReceived, l[6].qtyReceived, l[7].qtyReceived, l[8].qtyReceived, l[9].qtyReceived, l[10].qtyReceived, l[11].qtyReceived, l[12].qtyReceived, l[13].qtyReceived, l[14].qtyReceived, l[15].qtyReceived, l[16].qtyReceived, l[17].qtyReceived, l[18].qtyReceived, l[19].qtyReceived].toSet().hasOnly([0]);
+    }
+
+    function lineasEnCero20(l) {
+      return [l[20].qtyReceived, l[21].qtyReceived, l[22].qtyReceived, l[23].qtyReceived, l[24].qtyReceived, l[25].qtyReceived, l[26].qtyReceived, l[27].qtyReceived, l[28].qtyReceived, l[29].qtyReceived, l[30].qtyReceived, l[31].qtyReceived, l[32].qtyReceived, l[33].qtyReceived, l[34].qtyReceived, l[35].qtyReceived, l[36].qtyReceived, l[37].qtyReceived, l[38].qtyReceived, l[39].qtyReceived].toSet().hasOnly([0]);
+    }
+
+    function lineasEnCero40(l) {
+      return [l[40].qtyReceived, l[41].qtyReceived, l[42].qtyReceived, l[43].qtyReceived, l[44].qtyReceived, l[45].qtyReceived, l[46].qtyReceived, l[47].qtyReceived, l[48].qtyReceived, l[49].qtyReceived, l[50].qtyReceived, l[51].qtyReceived, l[52].qtyReceived, l[53].qtyReceived, l[54].qtyReceived, l[55].qtyReceived, l[56].qtyReceived, l[57].qtyReceived, l[58].qtyReceived, l[59].qtyReceived].toSet().hasOnly([0]);
+    }
+
+    function lineasEnCero60(l) {
+      return [l[60].qtyReceived, l[61].qtyReceived, l[62].qtyReceived, l[63].qtyReceived, l[64].qtyReceived, l[65].qtyReceived, l[66].qtyReceived, l[67].qtyReceived, l[68].qtyReceived, l[69].qtyReceived, l[70].qtyReceived, l[71].qtyReceived, l[72].qtyReceived, l[73].qtyReceived, l[74].qtyReceived, l[75].qtyReceived, l[76].qtyReceived, l[77].qtyReceived, l[78].qtyReceived, l[79].qtyReceived].toSet().hasOnly([0]);
+    }
+
+    function lineasEnCero80(l) {
+      return [l[80].qtyReceived, l[81].qtyReceived, l[82].qtyReceived, l[83].qtyReceived, l[84].qtyReceived, l[85].qtyReceived, l[86].qtyReceived, l[87].qtyReceived, l[88].qtyReceived, l[89].qtyReceived, l[90].qtyReceived, l[91].qtyReceived, l[92].qtyReceived, l[93].qtyReceived, l[94].qtyReceived, l[95].qtyReceived, l[96].qtyReceived, l[97].qtyReceived, l[98].qtyReceived, l[99].qtyReceived].toSet().hasOnly([0]);
+    }
+
+    // Todas las líneas con `qtyReceived` 0 (el campo es obligatorio en cada línea). Máximo 100 líneas.
+    function lineasSinRecepcion(items) {
+      let n = items.size();
+      let l = items.concat(lineasRelleno());
+      return items is list && n >= 1 && n <= 100 &&
+        (n <= 0 || lineasEnCero0(l)) &&
+        (n <= 20 || lineasEnCero20(l)) &&
+        (n <= 40 || lineasEnCero40(l)) &&
+        (n <= 60 || lineasEnCero60(l)) &&
+        (n <= 80 || lineasEnCero80(l));
+    }
+
+    function ordenTextosValidos(d) {
+      return (!('supplierName' in d) || (d.supplierName is string && d.supplierName.size() <= 300)) &&
+        (!('note' in d) || (d.note is string && d.note.size() <= 2000));
+    }
+
+    function ordenNuevaValida(d) {
+      return d.keys().hasOnly(ordenCamposEditables().concat(['orderNumber', 'createdAt'])) &&
+        d.status == 'pendiente' &&
+        lineasSinRecepcion(d.items) &&
+        (!('orderType' in d) || d.orderType == 'producto' || (d.orderType == 'insumo' && callerRole() == 'admin')) &&
+        ordenTextosValidos(d);
+    }
+
+    function ordenEdicionValida(antes, despues) {
+      let cambios = despues.diff(antes).affectedKeys();
+      return antes.get('status', '') == 'pendiente' &&
+        cambios.hasOnly(ordenCamposEditables()) &&
+        despues.status in ['pendiente', 'cancelada'] &&
+        (!cambios.hasAny(['items']) ||
+          (!('receiptOperations' in antes) && lineasSinRecepcion(despues.items))) &&
+        (!cambios.hasAny(['orderType']) || (!('orderType' in antes) && despues.orderType == 'producto')) &&
+        ordenTextosValidos(despues);
+    }
+
     match /purchaseOrders/{workspaceId}/orders/{orderId} {
       allow read: if roleIn(workspaceId, ['admin', 'compras', 'logistica']);
-      allow create, update: if roleIn(workspaceId, ['admin', 'compras', 'logistica']);
+      allow create: if roleIn(workspaceId, ['admin', 'compras', 'logistica']) && ordenNuevaValida(request.resource.data);
+      allow update: if roleIn(workspaceId, ['admin', 'compras', 'logistica']) && ordenEdicionValida(resource.data, request.resource.data);
       allow delete: if roleIn(workspaceId, ['admin']);
     }
 
@@ -198,18 +285,48 @@ service cloud.firestore {
       allow read, write: if roleIn(workspaceId, ['admin']);
     }
 
-    // Audit log: any workspace member can log their own actions (create-only —
-    // the app only ever calls addDoc(), never update/delete); only Admin reads
-    // and manages it. `create` and `update/delete` are split on purpose: the old
-    // single `allow write: if inWorkspace(...)` let ANY employee delete/rewrite
-    // audit entries via the SDK directly (Firestore's `write` covers create+
-    // update+delete) — the exact "UI-only admin gate ≠ rule-level admin gate"
-    // hole already fixed elsewhere (inventory/customers/suppliers/purchaseOrders,
-    // commit 18d2592), just missed here, on the one collection where it matters most.
+    // Registro de auditoría. Solo lo lee Administración. Nadie edita ni borra eventos desde el
+    // navegador (ninguna pantalla lo hace): el registro solo crece.
+    //
+    // Los eventos de las operaciones que hace el servidor los escribe el servidor (Admin SDK) en
+    // la misma transacción que la operación: el navegador NO puede crear eventos con esas
+    // acciones (auditoriaAccionesServidor). Los eventos que sí registra el navegador
+    // (src/lib/firestore/auditLog.ts) deben:
+    //  - usar una acción de la lista del navegador, y solo los roles que pueden hacer esa
+    //    operación según las reglas de su colección;
+    //  - llevar `actorUid` igual al usuario con sesión y la fecha puesta por el servidor;
+    //  - traer solo los campos conocidos, con textos de tamaño acotado.
+    // Estas listas deben coincidir con src/lib/auditActions.ts (lo comprueba
+    // src/lib/auditActions.test.ts).
+    function auditoriaAccionesServidor() {
+      return ['sale_register', 'sales_policy_update', 'stock_adjust', 'purchase_receive'];
+    }
+
+    function auditoriaAccionPermitida(action, role) {
+      return !(action in auditoriaAccionesServidor()) && (
+        (action in ['inventory_add', 'inventory_update', 'inventory_delete'] && role in ['admin', 'logistica']) ||
+        (action in ['purchase_create', 'purchase_update', 'purchase_delete'] && role in ['admin', 'compras', 'logistica']) ||
+        (action in ['customer_add', 'customer_update', 'customer_delete'] && role in ['admin', 'ventas']) ||
+        (action in ['supplier_add', 'supplier_update', 'supplier_delete'] && role in ['admin', 'compras']) ||
+        (action in ['raw_material_add', 'raw_material_update', 'raw_material_delete', 'raw_material_stock_adjust', 'production_register'] && role in ['admin'])
+      );
+    }
+
+    function auditoriaEventoValido(d) {
+      return d.keys().hasOnly(['action', 'entityId', 'entityName', 'detail', 'actorUid', 'createdAt']) &&
+        d.actorUid == request.auth.uid &&
+        d.createdAt == request.time &&
+        d.action is string &&
+        auditoriaAccionPermitida(d.action, callerRole()) &&
+        d.entityId is string && d.entityId.size() <= 200 &&
+        d.entityName is string && d.entityName.size() <= 500 &&
+        d.detail is string && d.detail.size() <= 2000;
+    }
+
     match /auditLog/{workspaceId}/events/{eventId} {
       allow read: if roleIn(workspaceId, ['admin']);
-      allow create: if inWorkspace(workspaceId);
-      allow update, delete: if roleIn(workspaceId, ['admin']);
+      allow create: if inWorkspace(workspaceId) && auditoriaEventoValido(request.resource.data);
+      allow update, delete: if false;
     }
 
     // Caja sessions: Ventas only — y solo si esta empresa usa el módulo

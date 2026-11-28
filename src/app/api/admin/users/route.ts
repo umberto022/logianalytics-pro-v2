@@ -34,6 +34,7 @@ export async function GET(req: NextRequest) {
 
     return noStoreJson({ users });
   } catch (e) {
-    return noStoreJson({ error: String(e) }, { status: 500 });
+    console.error("[api/admin/users] error interno:", e);
+    return noStoreJson({ error: "No se pudo completar la operación. Intenta de nuevo." }, { status: 500 });
   }
 }

@@ -5,6 +5,7 @@ import { authorizeSeller } from "@/lib/salesAuth";
 import { registerSaleOrderServer, registerSaleServer } from "@/lib/salesServer";
 import { SALE_LIMITS, type SaleErrorCode } from "@/lib/salesShared";
 import { PRICE_REASON_MAX } from "@/lib/salePricing";
+import { companyTimeZone } from "@/lib/businessDayServer";
 
 export const dynamic = "force-dynamic";
 
@@ -77,9 +78,10 @@ export async function POST(req: NextRequest) {
       return json({ ok: false, code: "forbidden", message: "No puedes registrar ventas en otra empresa." }, { status: 403 });
     }
 
+    const timeZone = await companyTimeZone(db, workspaceId);
     const result = body.kind === "order"
-      ? await registerSaleOrderServer(db, workspaceId, body, actor)
-      : await registerSaleServer(db, workspaceId, body, actor);
+      ? await registerSaleOrderServer(db, workspaceId, body, actor, { timeZone })
+      : await registerSaleServer(db, workspaceId, body, actor, { timeZone });
 
     if (result.ok) return json(result);
     return json(result, { status: result.code ? STATUS[result.code] : 500 });

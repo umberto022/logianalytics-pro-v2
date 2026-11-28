@@ -72,7 +72,7 @@ beforeAll(async () => {
   vi.stubGlobal("fetch", routeFetch);
   // Limpia cualquier resto de una corrida anterior contra el mismo emulador.
   await fetch(
-    `http://127.0.0.1:8080/emulator/v1/projects/demo-logianalytics-test/databases/(default)/documents`,
+    `http://${process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080"}/emulator/v1/projects/demo-logianalytics-test/databases/(default)/documents`,
     { method: "DELETE" }
   ).catch(() => {});
 

@@ -4,6 +4,7 @@ import { noStoreJson as json } from "@/lib/noStoreJson";
 import { authorizeSeller } from "@/lib/salesAuth";
 import { convertQuoteToSaleServer } from "@/lib/catalogQuoteConvertServer";
 import { PRICE_REASON_MAX } from "@/lib/salePricing";
+import { companyTimeZone } from "@/lib/businessDayServer";
 import type { SaleErrorCode } from "@/lib/salesShared";
 
 export const dynamic = "force-dynamic";
@@ -41,9 +42,10 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       return json({ ok: false, code: "invalid", message: "Solicitud no válida." }, { status: 400 });
     }
-    const { quoteId, invoiceDay, priceReason } = parsed.data;
+    const { quoteId, priceReason } = parsed.data;
 
-    const result = await convertQuoteToSaleServer(db, workspaceId, quoteId, actor, { invoiceDay, priceReason });
+    const timeZone = await companyTimeZone(db, workspaceId);
+    const result = await convertQuoteToSaleServer(db, workspaceId, quoteId, actor, { priceReason, timeZone });
     if (result.ok) return json(result);
     return json(result, { status: result.code ? STATUS[result.code] : 500 });
   } catch (e) {

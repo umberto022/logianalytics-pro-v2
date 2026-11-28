@@ -24,12 +24,14 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useRole } from "@/hooks/useRole";
 import { uploadToCloudinary } from "@/lib/cloudinaryUpload";
 import {
-  listInventory, addInventoryItem, updateInventoryItem,
+  addInventoryItem, updateInventoryItem,
   deleteInventoryItem, bulkAddInventory, listMovements, adjustStock,
 } from "@/lib/firestore/inventory";
+import { listInventoryForRole } from "@/lib/costScopedData";
 import { listPurchaseOrders } from "@/lib/firestore/purchases";
+import { operationIdFor } from "@/lib/stockShared";
 import {
-  getLastConteo, getRecentConteos, submitConteo,
+  getLastConteo, getRecentConteos, submitConteo, ConteoError,
   type ConteoRecord, type ConteoItem,
 } from "@/lib/firestore/conteo";
 import { listSuppliers, type Supplier } from "@/lib/firestore/suppliers";
@@ -248,12 +250,16 @@ function ProductThumb({ url, name }: { url?: string; name: string }) {
 
 // ─── Product detail modal ─────────────────────────────────────────────────────
 
-function ProductDetailModal({ item, onClose, onEdit, onAdjust, canEdit }: {
+function ProductDetailModal({ item, onClose, onEdit, onAdjust, canEdit, showCost, showMargin }: {
   item: InventoryItem;
   onClose: () => void;
   onEdit: () => void;
   onAdjust: () => void;
   canEdit: boolean;
+  /** Costo e historial de costos: solo para quien puede verlos (canSeeCost). */
+  showCost: boolean;
+  /** Margen: solo para quien puede ver la ganancia (canSeeProfit). */
+  showMargin: boolean;
 }) {
   const status = getStockStatus(item);
   const margin = item.salePrice > 0
@@ -304,24 +310,24 @@ function ProductDetailModal({ item, onClose, onEdit, onAdjust, canEdit }: {
           </div>
 
           {/* Price & stock grid */}
-          <div className={`grid gap-3 mb-5 ${canEdit ? "grid-cols-3" : "grid-cols-1"}`}>
+          <div className={`grid gap-3 mb-5 ${showCost && showMargin ? "grid-cols-3" : showCost ? "grid-cols-2" : "grid-cols-1"}`}>
             <div className="bg-emerald-50 dark:bg-emerald-500/15 rounded-xl p-3 text-center">
               <p className="text-xs text-emerald-600 dark:text-emerald-300 font-medium mb-1 flex items-center justify-center gap-1">
                 <Tag size={11} /> Precio venta
               </p>
               <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">{fmtCurrency(item.salePrice)}</p>
             </div>
-            {canEdit && (
-              <>
-                <div className="bg-slate-50 dark:bg-slate-700/40 rounded-xl p-3 text-center">
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mb-1">Costo</p>
-                  <p className="text-lg font-bold text-slate-700 dark:text-slate-200">{fmtCurrency(item.unitCost)}</p>
-                </div>
-                <div className="bg-indigo-50 dark:bg-indigo-500/15 rounded-xl p-3 text-center">
-                  <p className="text-xs text-indigo-600 dark:text-indigo-300 font-medium mb-1">Margen</p>
-                  <p className="text-lg font-bold text-indigo-700 dark:text-indigo-300">{margin}%</p>
-                </div>
-              </>
+            {showCost && (
+              <div className="bg-slate-50 dark:bg-slate-700/40 rounded-xl p-3 text-center">
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mb-1">Costo</p>
+                <p className="text-lg font-bold text-slate-700 dark:text-slate-200">{fmtCurrency(item.unitCost)}</p>
+              </div>
+            )}
+            {showCost && showMargin && (
+              <div className="bg-indigo-50 dark:bg-indigo-500/15 rounded-xl p-3 text-center">
+                <p className="text-xs text-indigo-600 dark:text-indigo-300 font-medium mb-1">Margen</p>
+                <p className="text-lg font-bold text-indigo-700 dark:text-indigo-300">{margin}%</p>
+              </div>
             )}
           </div>
 
@@ -347,7 +353,7 @@ function ProductDetailModal({ item, onClose, onEdit, onAdjust, canEdit }: {
           </div>
 
           {/* Price history chart */}
-          {canEdit && item.priceHistory && item.priceHistory.length >= 2 && (() => {
+          {showCost && item.priceHistory && item.priceHistory.length >= 2 && (() => {
             const chartData = [...item.priceHistory]
               .sort((a, b) => a.date.toMillis() - b.date.toMillis())
               .map((e) => ({
@@ -415,13 +421,17 @@ function QuickAdjustModal({ item, onClose, onDone }: {
   const [note,  setNote]  = useState("");
   const [type,  setType]  = useState<"purchase" | "adjustment" | "sale">("purchase");
   const [saving, setSaving] = useState(false);
+  // Identificador de este ajuste: se conserva al reintentar con los mismos datos.
+  const operationRef = useRef<{ key: string; id: string } | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!user || delta === 0) return;
     setSaving(true);
     const actualDelta = type === "sale" || (type === "adjustment" && delta < 0) ? -Math.abs(delta) : Math.abs(delta);
-    const r = await adjustStock(workspaceId, item.id, actualDelta, note || "Ajuste manual", type);
+    const finalNote = note || "Ajuste manual";
+    const operationId = operationIdFor(operationRef, JSON.stringify([item.id, actualDelta, finalNote, type]));
+    const r = await adjustStock(workspaceId, item.id, actualDelta, finalNote, type, operationId);
     setSaving(false);
     if (r.ok) { toast.success(r.message); onDone(); onClose(); }
     else toast.error(r.message);
@@ -1134,6 +1144,8 @@ function ConteoTab({ items, uid, onDone }: {
   const [mode,          setMode]          = useState<"info" | "counting">("info");
   const [counts,        setCounts]        = useState<Record<string, number>>({});
   const [saving,        setSaving]        = useState(false);
+  // Identificador de este conteo: se conserva al reintentar con las mismas cantidades.
+  const operationRef = useRef<{ key: string; id: string } | null>(null);
 
   useEffect(() => {
     Promise.all([getLastConteo(uid), getRecentConteos(uid)])
@@ -1164,14 +1176,18 @@ function ConteoTab({ items, uid, onDone }: {
         countedQty:  counts[i.id] ?? i.currentStock,
         diff:        (counts[i.id] ?? i.currentStock) - i.currentStock,
       }));
-      await submitConteo(uid, conteoItems);
+      const operationId = operationIdFor(
+        operationRef, JSON.stringify(conteoItems.map((c) => [c.inventoryId, c.systemQty, c.countedQty])),
+      );
+      await submitConteo(uid, conteoItems, operationId);
+      operationRef.current = null;
       toast.success("Conteo físico registrado y stock actualizado");
       await Promise.all([getLastConteo(uid), getRecentConteos(uid)])
         .then(([last, hist]) => { setLastConteo(last); setHistory(hist); });
       setMode("info");
       onDone();
-    } catch {
-      toast.error("Error al guardar el conteo");
+    } catch (e) {
+      toast.error(e instanceof ConteoError ? e.message : "Error al guardar el conteo. Reintenta: si ya se guardó, no se duplicará.");
     } finally {
       setSaving(false);
     }
@@ -1343,7 +1359,7 @@ function ConteoTab({ items, uid, onDone }: {
 
 export default function InventarioPage() {
   const { user } = useAuth();
-  const { workspaceId, can } = useRole();
+  const { workspaceId, role, can, canSeeCost, canSeeProfit } = useRole();
   const canEditInv = can("inventario").canEdit;
   const [tab,          setTab]          = useState<Tab>(canEditInv ? "dashboard" : "list");
   const [items,        setItems]        = useState<InventoryItem[]>([]);
@@ -1372,11 +1388,16 @@ export default function InventarioPage() {
   // Suppliers
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
 
+  // Identificadores de operación (alta e importación): se conservan al reintentar con los mismos datos.
+  const addOperationRef = useRef<{ key: string; id: string } | null>(null);
+  const importOperationRef = useRef<{ key: string; id: string } | null>(null);
+
   const load = useCallback(async () => {
     if (!user) return;
     setLoading(true);
     try {
-      const [inv, sups] = await Promise.all([listInventory(workspaceId), listSuppliers(workspaceId)]);
+      // La fuente depende del rol: quien no ve el costo recibe la lista sin costo del servidor.
+      const [inv, sups] = await Promise.all([listInventoryForRole(workspaceId, role), listSuppliers(workspaceId)]);
       setItems(inv);
       setSuppliers(sups);
     }
@@ -1400,9 +1421,10 @@ export default function InventarioPage() {
     if (!result.success) { setFormErrors(Object.fromEntries(result.error.issues.map((e) => [e.path.join("."), e.message]))); toast.error("Corrige los errores del formulario"); return; }
     setFormErrors({});
     setSaving(true);
-    const r = await addInventoryItem(workspaceId, result.data);
+    // El id del alta se conserva al reintentar con los mismos datos: no crea el producto dos veces.
+    const r = await addInventoryItem(workspaceId, result.data, operationIdFor(addOperationRef, JSON.stringify(result.data)));
     setSaving(false);
-    if (r.ok) { toast.success(r.message); setForm(EMPTY); await load(); setTab("list"); }
+    if (r.ok) { addOperationRef.current = null; toast.success(r.message); setForm(EMPTY); await load(); setTab("list"); }
     else toast.error(r.message);
   }
 
@@ -1413,7 +1435,10 @@ export default function InventarioPage() {
     if (!result.success) { setFormErrors(Object.fromEntries(result.error.issues.map((e) => [e.path.join("."), e.message]))); toast.error("Corrige los errores del formulario"); return; }
     setFormErrors({});
     setSaving(true);
-    const r = await updateInventoryItem(workspaceId, editing.id, result.data);
+    // Las existencias solo se envían si la persona las cambió: si no, una venta o un ajuste hechos
+    // mientras el formulario estaba abierto se revertirían al guardar otro campo.
+    const { currentStock, ...rest } = result.data;
+    const r = await updateInventoryItem(workspaceId, editing.id, currentStock !== editing.currentStock ? result.data : rest);
     setSaving(false);
     if (r.ok) { toast.success(r.message); setEditing(null); await load(); setTab("list"); }
     else toast.error(r.message);
@@ -1466,15 +1491,14 @@ export default function InventarioPage() {
   }
 
   function exportCSV() {
-    // Costo se omite para roles de solo-lectura (Ventas) — mismo criterio que
-    // la tabla en pantalla (canEditInv), para no filtrar costos/márgenes por
-    // una puerta trasera del export que la UI sí protege.
+    // El costo solo va en el archivo de quien puede verlo (canSeeCost, matriz en
+    // src/lib/costVisibility.ts): mismo criterio que la tabla en pantalla.
     const rows = items.map(({ sku, name, category, color, currentStock, minStock, maxStock, unitCost, salePrice, supplier }) => {
       const row: Record<string, string | number> = {
         sku, producto: name, tipo: category, color,
         stock: currentStock, stock_minimo: minStock, stock_maximo: maxStock,
       };
-      if (canEditInv) row.costo = unitCost;
+      if (canSeeCost) row.costo = unitCost;
       row.precio_venta = salePrice;
       row.proveedor = supplier;
       return row;
@@ -1488,14 +1512,13 @@ export default function InventarioPage() {
 
   function exportPDF() {
     // Igual que exportCSV: el costo (y el valor de inventario a costo, más
-    // abajo) solo va si el rol puede editar Inventario — Ventas es read-only
-    // y no debe ver costos/márgenes ni siquiera vía el PDF.
+    // abajo) solo va para quien puede verlo (canSeeCost).
     const rows = filtered.map((i) =>
       `<tr>
         <td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td>${esc(i.category)}</td>
         <td style="text-align:center">${i.currentStock}</td>
         <td style="text-align:center">${i.minStock}</td>
-        ${canEditInv ? `<td style="text-align:right">${fmtCurrency(i.unitCost)}</td>` : ""}
+        ${canSeeCost ? `<td style="text-align:right">${fmtCurrency(i.unitCost)}</td>` : ""}
         <td style="text-align:right">${fmtCurrency(i.salePrice)}</td>
         <td style="text-align:center">${getStockStatus(i) === "critical" ? "🔴 Crítico" : getStockStatus(i) === "low" ? "🟡 Bajo" : "🟢 Óptimo"}</td>
       </tr>`
@@ -1519,11 +1542,11 @@ export default function InventarioPage() {
         <p>Generado el ${new Date().toLocaleDateString("es-ES",{day:"2-digit",month:"long",year:"numeric"})}</p>
         <div class="kpi">
           <div><p>Total productos</p><b>${items.length}</b></div>
-          ${canEditInv ? `<div><p>Valor inventario</p><b>${fmtCurrency(items.reduce((s,i)=>s+i.currentStock*i.unitCost,0))}</b></div>` : ""}
+          ${canSeeCost ? `<div><p>Valor inventario</p><b>${fmtCurrency(items.reduce((s,i)=>s+i.currentStock*i.unitCost,0))}</b></div>` : ""}
           <div><p>Stock crítico</p><b>${items.filter(i=>getStockStatus(i)==="critical").length}</b></div>
         </div>
         <table>
-          <thead><tr><th>SKU</th><th>Producto</th><th>Categoría</th><th>Stock</th><th>Mín.</th>${canEditInv ? "<th>Costo</th>" : ""}<th>P.Venta</th><th>Estado</th></tr></thead>
+          <thead><tr><th>SKU</th><th>Producto</th><th>Categoría</th><th>Stock</th><th>Mín.</th>${canSeeCost ? "<th>Costo</th>" : ""}<th>P.Venta</th><th>Estado</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </body></html>`);
@@ -1554,9 +1577,19 @@ export default function InventarioPage() {
           return true;
         });
         if (!rows.length) { toast.error("No se encontraron filas válidas"); return; }
-        const { imported, errors } = await bulkAddInventory(workspaceId, rows);
-        toast.success(`${imported} productos importados`);
-        if (errors.length) toast.error(`${errors.length} errores`);
+        // El id de la importación se conserva al reintentar el mismo archivo tras una falla:
+        // los productos que ya entraron no se duplican.
+        const operationId = operationIdFor(importOperationRef, JSON.stringify(rows));
+        const r = await bulkAddInventory(workspaceId, rows, operationId);
+        const entraron = r.imported + r.alreadyImported;
+        if (r.failed === 0) {
+          importOperationRef.current = null;
+          toast.success(`${entraron} productos importados`);
+        } else if (entraron === 0) {
+          toast.error(`No se importó ningún producto. ${r.errors[0] ?? ""}`);
+        } else {
+          toast.error(`Entraron ${entraron} de ${r.total} productos; ${r.failed} no se guardaron. Vuelve a importar el mismo archivo para completar: los que ya entraron no se duplican.`);
+        }
         await load(); setTab("list");
       },
     });
@@ -1606,7 +1639,7 @@ export default function InventarioPage() {
     { key: "category", label: "Tipo" },
     { key: "supplier", label: "Proveedor" },
     { key: "currentStock", label: "Stock" },
-    ...(canEditInv ? [{ key: "unitCost" as SortKey, label: "Costo" }] : []),
+    ...(canSeeCost ? [{ key: "unitCost" as SortKey, label: "Costo" }] : []),
     { key: "salePrice", label: "P.Venta" },
   ];
 
@@ -1621,6 +1654,8 @@ export default function InventarioPage() {
           onEdit={() => { startEdit(detailItem); }}
           onAdjust={() => setAdjustItem(detailItem)}
           canEdit={canEditInv}
+          showCost={canSeeCost}
+          showMargin={canSeeProfit}
         />
       )}
       {adjustItem && (
@@ -1780,7 +1815,7 @@ export default function InventarioPage() {
                         </div>
                         <div className="text-right flex-shrink-0">
                           <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400">{fmtCurrency(item.salePrice)}</p>
-                          {canEditInv && <p className="text-xs text-slate-400 dark:text-slate-400">costo {fmtCurrency(item.unitCost)}</p>}
+                          {canSeeCost && <p className="text-xs text-slate-400 dark:text-slate-400">costo {fmtCurrency(item.unitCost)}</p>}
                           <div className="flex gap-1 mt-1.5 justify-end">
                             <button onClick={() => setQrItem(item)}
                               className="p-1.5 text-slate-400 dark:text-slate-400 hover:text-purple-600 dark:hover:text-purple-400 rounded-lg transition">
@@ -1867,7 +1902,7 @@ export default function InventarioPage() {
                                 )}
                               </div>
                             </td>
-                            {canEditInv && <td className="py-3 px-4 text-slate-600 dark:text-slate-400">{fmtCurrency(item.unitCost)}</td>}
+                            {canSeeCost && <td className="py-3 px-4 text-slate-600 dark:text-slate-400">{fmtCurrency(item.unitCost)}</td>}
                             <td className="py-3 px-4 text-emerald-600 dark:text-emerald-400 font-medium">{fmtCurrency(item.salePrice)}</td>
                             <td className="py-3 px-4 text-slate-500 dark:text-slate-400">{item.minStock} / {item.maxStock}</td>
                             <td className="py-3 px-4"><StockBadge status={status} /></td>

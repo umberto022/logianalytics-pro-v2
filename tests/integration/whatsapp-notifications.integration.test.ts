@@ -143,7 +143,7 @@ beforeAll(async () => {
   }));
 
   await realFetch(
-    `http://127.0.0.1:8080/emulator/v1/projects/demo-logianalytics-test/databases/(default)/documents`,
+    `http://${process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080"}/emulator/v1/projects/demo-logianalytics-test/databases/(default)/documents`,
     { method: "DELETE" }
   ).catch(() => {});
   await seedUser(ADMIN_UID, "admin-wa@integration.test", {

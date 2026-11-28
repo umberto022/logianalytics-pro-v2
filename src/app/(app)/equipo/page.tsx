@@ -16,6 +16,8 @@ interface Employee {
   email: string;
   fullName: string;
   role: Department;
+  /** El propio usuario: el servidor no deja que cambie su propia área. */
+  isSelf?: boolean;
   createdAt: string | null;
   lastLogin: string | null;
 }
@@ -178,7 +180,8 @@ export default function EquipoPage() {
                     <td className="px-4 py-3">
                       <select
                         value={emp.role}
-                        disabled={savingRole === emp.uid}
+                        disabled={savingRole === emp.uid || emp.isSelf === true}
+                        title={emp.isSelf ? "Otro administrador debe cambiar tu área" : undefined}
                         onChange={(e) => handleRoleChange(emp.uid, e.target.value as Department)}
                         className={`text-xs font-bold px-2 py-1 rounded-lg border ${DEPT_META[emp.role].color} disabled:opacity-50`}
                       >
