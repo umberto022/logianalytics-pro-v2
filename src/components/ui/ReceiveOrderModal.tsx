@@ -12,7 +12,8 @@ import { useRole } from "@/hooks/useRole";
 import { receivePurchaseOrder } from "@/lib/firestore/purchases";
 import { uploadToCloudinary } from "@/lib/cloudinaryUpload";
 import { fmtCurrency } from "@/lib/utils";
-import type { PurchaseOrder, PurchaseOrderItem } from "@/types";
+import { operationIdFor, type ReceiveLine } from "@/lib/stockShared";
+import type { PurchaseOrder } from "@/types";
 
 // ─── Photo uploader (inline, no modal) ───────────────────────────────────────
 
@@ -345,6 +346,8 @@ export function ReceiveOrderModal({ order, onClose, onDone }: {
   const { user } = useAuth();
   const { workspaceId } = useRole();
   const [saving, setSaving] = useState(false);
+  // Identificador de esta recepción: se conserva al reintentar con los mismos datos.
+  const operationRef = useRef<{ key: string; id: string } | null>(null);
   const [items, setItems] = useState<ItemState[]>(
     order.items.map((i) => ({
       inventoryId: i.inventoryId,
@@ -385,15 +388,24 @@ export function ReceiveOrderModal({ order, onClose, onDone }: {
     if (totalToReceive === 0) { toast.error("Ingresa al menos una unidad a recibir"); return; }
 
     setSaving(true);
-    const merged: PurchaseOrderItem[] = order.items.map((orig, i) => ({
-      ...orig,
-      qtyReceived: orig.qtyReceived + items[i].qtyToReceive,
-      serialNumber: items[i].serialNumber,
-      batchCode: items[i].batchCode,
-      receiptPhotoUrl: items[i].receiptPhotoUrl,
-    }));
+    // Lo que se recibe AHORA por línea (el servidor calcula lo pendiente y el acumulado). Solo
+    // viajan las líneas con unidades o con serie/lote/foto modificados.
+    const lines: ReceiveLine[] = order.items
+      .map((orig, index) => ({
+        index,
+        inventoryId: orig.inventoryId,
+        quantity: items[index].qtyToReceive,
+        serialNumber: items[index].serialNumber,
+        batchCode: items[index].batchCode,
+        receiptPhotoUrl: items[index].receiptPhotoUrl,
+      }))
+      .filter((l, i) => l.quantity > 0
+        || l.serialNumber !== (order.items[i].serialNumber ?? "")
+        || l.batchCode !== (order.items[i].batchCode ?? "")
+        || l.receiptPhotoUrl !== (order.items[i].receiptPhotoUrl ?? ""));
 
-    const r = await receivePurchaseOrder(workspaceId, order.id, merged);
+    const operationId = operationIdFor(operationRef, JSON.stringify([order.id, lines]));
+    const r = await receivePurchaseOrder(workspaceId, order.id, lines, operationId);
     setSaving(false);
     if (r.ok) { toast.success(r.message); onDone(); onClose(); }
     else toast.error(r.message);
