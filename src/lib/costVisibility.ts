@@ -66,7 +66,7 @@ export const SALE_PUBLIC_FIELDS = [
   "quantity", "unitPrice", "route", "zone", "client", "clientRnc", "clientAddress", "clientPhone",
   "clientEmail", "notes", "paymentStatus", "dueDate", "saleDate", "totalRevenue", "listPrice",
   "discountPct", "priceMaxDiscountPct", "priceOverride", "priceReason", "priceAuthorizedBy",
-  "catalogDiscountPct", "grossUnitPrice", "registeredBy", "registeredAt", "quoteId",
+  "catalogDiscountPct", "catalogDiscountCents", "grossUnitPrice", "saleDay", "registeredBy", "registeredAt", "quoteId",
   "advanceAmountCents", "balanceDueCents", "deliveryStatus", "updatedAt",
 ] as const;
 
