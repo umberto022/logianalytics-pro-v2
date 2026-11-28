@@ -16,6 +16,7 @@ import { receivePurchaseOrder } from "@/lib/firestore/purchases";
 import type { ReceiveLine } from "@/lib/stockShared";
 import { POST as AJUSTAR } from "@/app/api/inventario/ajustar/route";
 import { POST as RECIBIR } from "@/app/api/compras/recibir/route";
+import { expectConciliado as conciliado } from "./conciliacion";
 
 const WS = "int-inv-ws";              // empresa ficticia (uid de su admin)
 const OTHER_WS = "int-inv-other";     // segunda empresa, para aislamiento
@@ -62,12 +63,8 @@ const events = async (ws: string) =>
   (await auditCol(ws).get()).docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
 
 /** Conciliación: existencias finales == existencias iniciales + Σ cantidades de los movimientos del producto. */
-async function expectConciliado(ws: string, id: string, stockInicial: number, movimientosEsperados?: number) {
-  const movs = await movements(ws, id);
-  const suma = movs.reduce((s, m) => s + m.quantity, 0);
-  expect(await stock(ws, id), `conciliación de ${id}`).toBe(stockInicial + suma);
-  if (movimientosEsperados !== undefined) expect(movs.length, `movimientos de ${id}`).toBe(movimientosEsperados);
-}
+const expectConciliado = (ws: string, id: string, stockInicial: number, movimientosEsperados?: number) =>
+  conciliado(admin(), ws, id, stockInicial, movimientosEsperados);
 
 /** Foto de todo lo que estas operaciones pueden tocar, para comprobar que un rechazo no cambió nada. */
 async function estado() {
