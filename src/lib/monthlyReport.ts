@@ -73,10 +73,14 @@ export async function buildMonthlyReport(
   };
 }
 
-export function buildEmailHtml(r: MonthlyReport, name: string): string {
+// Nombres de producto y de persona son texto libre escrito por usuarios: se escapan antes de ir al HTML.
+const escapeHtml = (s: string) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+export function buildEmailHtml(r: MonthlyReport, rawName: string): string {
+  const name = escapeHtml(rawName ?? "");
   const topRows = r.topProducts.map((p) =>
     `<tr>
-      <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;">${p.name}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;">${escapeHtml(p.name)}</td>
       <td style="padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:600;">${fmtCurrency(p.revenue)}</td>
     </tr>`
   ).join("");

@@ -50,7 +50,8 @@ export async function GET(req: NextRequest) {
     return noStoreJson({ items });
   } catch (e) {
     console.error("Admin feedback error:", e);
-    return noStoreJson({ error: String(e) }, { status: 500 });
+    console.error("[api/admin/feedback] error interno:", e);
+    return noStoreJson({ error: "No se pudo completar la operación. Intenta de nuevo." }, { status: 500 });
   }
 }
 
@@ -65,6 +66,7 @@ export async function DELETE(req: NextRequest) {
     await getAdminDb().collection("feedback").doc(uid).collection("reports").doc(id).delete();
     return noStoreJson({ ok: true });
   } catch (e) {
-    return noStoreJson({ error: String(e) }, { status: 500 });
+    console.error("[api/admin/feedback] error interno:", e);
+    return noStoreJson({ error: "No se pudo completar la operación. Intenta de nuevo." }, { status: 500 });
   }
 }
