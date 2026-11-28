@@ -75,7 +75,7 @@ const ACTION_COLOR: Record<AuditAction, string> = {
 
 export default function ConfiguracionPage() {
   const { user, profile, refreshProfile, enabledModules } = useAuth();
-  const { workspaceId, isAdmin } = useRole();
+  const { workspaceId, isAdmin, canSeeProfit } = useRole();
   const [company, setCompany] = useState<Company | null>(null);
   const [auditLog,     setAuditLog]     = useState<AuditEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
@@ -694,7 +694,8 @@ export default function ConfiguracionPage() {
           </div>
         </div>
 
-        {/* Reportes por email */}
+        {/* Reportes por email: incluyen ganancia y margen, solo para quien puede verlos */}
+        {canSeeProfit && (
         <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-6 shadow-sm">
           <div className="flex items-center gap-2 mb-4">
             <Mail size={18} className="text-brand-600" />
@@ -718,6 +719,7 @@ export default function ConfiguracionPage() {
               : <><Send size={14} /> Enviarme un reporte de prueba</>}
           </button>
         </div>
+        )}
 
         {/* Audit Log — admin only */}
         {isAdmin && (

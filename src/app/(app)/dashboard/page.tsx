@@ -36,7 +36,7 @@ export default function DashboardPage() {
   const [customTo,   setCustomTo]   = useState("");
   const [useCustom,  setUseCustom]  = useState(false);
 
-  const { role, workspaceId, can } = useRole();
+  const { role, workspaceId, can, canSeeProfit } = useRole();
   const isVentasOnly    = role === "ventas";    // employee, not admin — gets the minimal daily view
   const isComprasOnly   = role === "compras";
   const isLogisticaOnly = role === "logistica";
@@ -154,10 +154,11 @@ export default function DashboardPage() {
       <div>
         <PageHeader title="Dashboard" subtitle="Resumen de tu día" />
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        {/* La ganancia solo aparece para quien puede verla (src/lib/costVisibility.ts). */}
+        <div className={`grid grid-cols-1 ${canSeeProfit ? "sm:grid-cols-3" : "sm:grid-cols-2"} gap-4 mb-6`}>
           <KPICard label="Ventas hoy"   value={fmt(todaySummary.numSales, 0)}       icon={ShoppingCart} color="blue" deltaType="neutral" />
           <KPICard label="Ingresos hoy" value={fmtCurrency(todaySummary.revenue)}   icon={DollarSign}   color="indigo" deltaType="neutral" />
-          <KPICard label="Ganancia hoy" value={fmtCurrency(todaySummary.profit)}    icon={TrendingUp}   color="green" deltaType="neutral" />
+          {canSeeProfit && <KPICard label="Ganancia hoy" value={fmtCurrency(todaySummary.profit)}    icon={TrendingUp}   color="green" deltaType="neutral" />}
         </div>
 
         {/* Si esta empresa no usa caja (UserProfile.disabledModules), este

@@ -33,7 +33,7 @@ const EMPTY: Omit<Customer, "id" | "createdAt" | "updatedAt"> = {
 
 export default function ClientesPage() {
   const { user } = useAuth();
-  const { workspaceId } = useRole();
+  const { workspaceId, canSeeProfit } = useRole();
   const { customers, loading } = useCustomers();
   const [salesPeriod, setSalesPeriod] = useState<Period>(90);
   const { sales } = useSales(salesPeriod);
@@ -161,7 +161,8 @@ export default function ClientesPage() {
           { label: "Total clientes",   value: customers.length,                                          icon: Users,       color: "text-brand-600 bg-brand-50 dark:bg-brand-500/15 dark:text-brand-300" },
           { label: `Con compras (${salesPeriod}d)`, value: clientStats.size,                                         icon: ShoppingCart, color: "text-emerald-600 bg-emerald-50 dark:bg-emerald-500/15 dark:text-emerald-300" },
           { label: `Ingresos (${salesPeriod}d)`,    value: fmtCurrency(sales.reduce((s, v) => s + v.totalRevenue, 0)), icon: DollarSign,  color: "text-amber-600 bg-amber-50 dark:bg-amber-500/15 dark:text-amber-300" },
-          { label: `Ganancia (${salesPeriod}d)`,    value: fmtCurrency(sales.reduce((s, v) => s + v.profit, 0)),       icon: TrendingUp,  color: "text-purple-600 bg-purple-50 dark:bg-purple-500/15 dark:text-purple-300" },
+          // La ganancia solo aparece para quien puede verla (src/lib/costVisibility.ts).
+          ...(canSeeProfit ? [{ label: `Ganancia (${salesPeriod}d)`, value: fmtCurrency(sales.reduce((s, v) => s + v.profit, 0)), icon: TrendingUp, color: "text-purple-600 bg-purple-50 dark:bg-purple-500/15 dark:text-purple-300" }] : []),
         ].map(({ label, value, icon: Icon, color }) => (
           <div key={label} className="bg-white rounded-2xl border border-slate-100 p-4 shadow-sm flex items-center gap-3 dark:bg-slate-800 dark:border-slate-700">
             <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${color}`}>
@@ -383,11 +384,11 @@ export default function ClientesPage() {
                 <p className="text-xs text-slate-400 mt-4 text-center">Sin ventas registradas en los últimos 90 días</p>
               );
               return (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5 pt-4 border-t border-slate-100 dark:border-slate-700">
+                <div className={`grid grid-cols-1 ${canSeeProfit ? "sm:grid-cols-3" : "sm:grid-cols-2"} gap-3 mt-5 pt-4 border-t border-slate-100 dark:border-slate-700`}>
                   {[
                     { label: "Ventas",    value: stats.numSales },
                     { label: "Ingresos",  value: fmtCurrency(stats.revenue) },
-                    { label: "Ganancia",  value: fmtCurrency(stats.profit) },
+                    ...(canSeeProfit ? [{ label: "Ganancia",  value: fmtCurrency(stats.profit) }] : []),
                   ].map(({ label, value }) => (
                     <div key={label} className="text-center">
                       <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>

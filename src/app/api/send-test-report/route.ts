@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Resend } from "resend";
 import { getAdminDb, getAdminAuth } from "@/lib/firebase-admin";
 import { buildMonthlyReport, buildEmailHtml } from "@/lib/monthlyReport";
+import { canSeeProfit } from "@/lib/costVisibility";
 
 const getResend = () => new Resend(process.env.RESEND_API_KEY);
 
@@ -26,6 +27,10 @@ export async function POST(req: NextRequest) {
     if (!userDoc.exists) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
     const profile     = userDoc.data()!;
+    // El reporte incluye ganancia y margen: solo para los roles que pueden verlos.
+    if (!canSeeProfit(profile.role as string | undefined)) {
+      return NextResponse.json({ error: "Tu rol no tiene acceso a este reporte" }, { status: 403 });
+    }
     const email       = profile.email as string;
     const fullName    = (profile.fullName as string) ?? "";
     const workspaceId = (profile.workspaceId as string | undefined) ?? uid;

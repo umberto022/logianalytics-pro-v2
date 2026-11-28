@@ -24,9 +24,10 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useRole } from "@/hooks/useRole";
 import { uploadToCloudinary } from "@/lib/cloudinaryUpload";
 import {
-  listInventory, addInventoryItem, updateInventoryItem,
+  addInventoryItem, updateInventoryItem,
   deleteInventoryItem, bulkAddInventory, listMovements, adjustStock,
 } from "@/lib/firestore/inventory";
+import { listInventoryForRole } from "@/lib/costScopedData";
 import { listPurchaseOrders } from "@/lib/firestore/purchases";
 import {
   getLastConteo, getRecentConteos, submitConteo,
@@ -248,12 +249,16 @@ function ProductThumb({ url, name }: { url?: string; name: string }) {
 
 // ─── Product detail modal ─────────────────────────────────────────────────────
 
-function ProductDetailModal({ item, onClose, onEdit, onAdjust, canEdit }: {
+function ProductDetailModal({ item, onClose, onEdit, onAdjust, canEdit, showCost, showMargin }: {
   item: InventoryItem;
   onClose: () => void;
   onEdit: () => void;
   onAdjust: () => void;
   canEdit: boolean;
+  /** Costo e historial de costos: solo para quien puede verlos (canSeeCost). */
+  showCost: boolean;
+  /** Margen: solo para quien puede ver la ganancia (canSeeProfit). */
+  showMargin: boolean;
 }) {
   const status = getStockStatus(item);
   const margin = item.salePrice > 0
@@ -304,24 +309,24 @@ function ProductDetailModal({ item, onClose, onEdit, onAdjust, canEdit }: {
           </div>
 
           {/* Price & stock grid */}
-          <div className={`grid gap-3 mb-5 ${canEdit ? "grid-cols-3" : "grid-cols-1"}`}>
+          <div className={`grid gap-3 mb-5 ${showCost && showMargin ? "grid-cols-3" : showCost ? "grid-cols-2" : "grid-cols-1"}`}>
             <div className="bg-emerald-50 dark:bg-emerald-500/15 rounded-xl p-3 text-center">
               <p className="text-xs text-emerald-600 dark:text-emerald-300 font-medium mb-1 flex items-center justify-center gap-1">
                 <Tag size={11} /> Precio venta
               </p>
               <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">{fmtCurrency(item.salePrice)}</p>
             </div>
-            {canEdit && (
-              <>
-                <div className="bg-slate-50 dark:bg-slate-700/40 rounded-xl p-3 text-center">
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mb-1">Costo</p>
-                  <p className="text-lg font-bold text-slate-700 dark:text-slate-200">{fmtCurrency(item.unitCost)}</p>
-                </div>
-                <div className="bg-indigo-50 dark:bg-indigo-500/15 rounded-xl p-3 text-center">
-                  <p className="text-xs text-indigo-600 dark:text-indigo-300 font-medium mb-1">Margen</p>
-                  <p className="text-lg font-bold text-indigo-700 dark:text-indigo-300">{margin}%</p>
-                </div>
-              </>
+            {showCost && (
+              <div className="bg-slate-50 dark:bg-slate-700/40 rounded-xl p-3 text-center">
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mb-1">Costo</p>
+                <p className="text-lg font-bold text-slate-700 dark:text-slate-200">{fmtCurrency(item.unitCost)}</p>
+              </div>
+            )}
+            {showCost && showMargin && (
+              <div className="bg-indigo-50 dark:bg-indigo-500/15 rounded-xl p-3 text-center">
+                <p className="text-xs text-indigo-600 dark:text-indigo-300 font-medium mb-1">Margen</p>
+                <p className="text-lg font-bold text-indigo-700 dark:text-indigo-300">{margin}%</p>
+              </div>
             )}
           </div>
 
@@ -347,7 +352,7 @@ function ProductDetailModal({ item, onClose, onEdit, onAdjust, canEdit }: {
           </div>
 
           {/* Price history chart */}
-          {canEdit && item.priceHistory && item.priceHistory.length >= 2 && (() => {
+          {showCost && item.priceHistory && item.priceHistory.length >= 2 && (() => {
             const chartData = [...item.priceHistory]
               .sort((a, b) => a.date.toMillis() - b.date.toMillis())
               .map((e) => ({
@@ -1343,7 +1348,7 @@ function ConteoTab({ items, uid, onDone }: {
 
 export default function InventarioPage() {
   const { user } = useAuth();
-  const { workspaceId, can } = useRole();
+  const { workspaceId, role, can, canSeeCost, canSeeProfit } = useRole();
   const canEditInv = can("inventario").canEdit;
   const [tab,          setTab]          = useState<Tab>(canEditInv ? "dashboard" : "list");
   const [items,        setItems]        = useState<InventoryItem[]>([]);
@@ -1376,7 +1381,8 @@ export default function InventarioPage() {
     if (!user) return;
     setLoading(true);
     try {
-      const [inv, sups] = await Promise.all([listInventory(workspaceId), listSuppliers(workspaceId)]);
+      // La fuente depende del rol: quien no ve el costo recibe la lista sin costo del servidor.
+      const [inv, sups] = await Promise.all([listInventoryForRole(workspaceId, role), listSuppliers(workspaceId)]);
       setItems(inv);
       setSuppliers(sups);
     }
@@ -1466,15 +1472,14 @@ export default function InventarioPage() {
   }
 
   function exportCSV() {
-    // Costo se omite para roles de solo-lectura (Ventas) — mismo criterio que
-    // la tabla en pantalla (canEditInv), para no filtrar costos/márgenes por
-    // una puerta trasera del export que la UI sí protege.
+    // El costo solo va en el archivo de quien puede verlo (canSeeCost, matriz en
+    // src/lib/costVisibility.ts): mismo criterio que la tabla en pantalla.
     const rows = items.map(({ sku, name, category, color, currentStock, minStock, maxStock, unitCost, salePrice, supplier }) => {
       const row: Record<string, string | number> = {
         sku, producto: name, tipo: category, color,
         stock: currentStock, stock_minimo: minStock, stock_maximo: maxStock,
       };
-      if (canEditInv) row.costo = unitCost;
+      if (canSeeCost) row.costo = unitCost;
       row.precio_venta = salePrice;
       row.proveedor = supplier;
       return row;
@@ -1488,14 +1493,13 @@ export default function InventarioPage() {
 
   function exportPDF() {
     // Igual que exportCSV: el costo (y el valor de inventario a costo, más
-    // abajo) solo va si el rol puede editar Inventario — Ventas es read-only
-    // y no debe ver costos/márgenes ni siquiera vía el PDF.
+    // abajo) solo va para quien puede verlo (canSeeCost).
     const rows = filtered.map((i) =>
       `<tr>
         <td>${esc(i.sku)}</td><td>${esc(i.name)}</td><td>${esc(i.category)}</td>
         <td style="text-align:center">${i.currentStock}</td>
         <td style="text-align:center">${i.minStock}</td>
-        ${canEditInv ? `<td style="text-align:right">${fmtCurrency(i.unitCost)}</td>` : ""}
+        ${canSeeCost ? `<td style="text-align:right">${fmtCurrency(i.unitCost)}</td>` : ""}
         <td style="text-align:right">${fmtCurrency(i.salePrice)}</td>
         <td style="text-align:center">${getStockStatus(i) === "critical" ? "🔴 Crítico" : getStockStatus(i) === "low" ? "🟡 Bajo" : "🟢 Óptimo"}</td>
       </tr>`
@@ -1519,11 +1523,11 @@ export default function InventarioPage() {
         <p>Generado el ${new Date().toLocaleDateString("es-ES",{day:"2-digit",month:"long",year:"numeric"})}</p>
         <div class="kpi">
           <div><p>Total productos</p><b>${items.length}</b></div>
-          ${canEditInv ? `<div><p>Valor inventario</p><b>${fmtCurrency(items.reduce((s,i)=>s+i.currentStock*i.unitCost,0))}</b></div>` : ""}
+          ${canSeeCost ? `<div><p>Valor inventario</p><b>${fmtCurrency(items.reduce((s,i)=>s+i.currentStock*i.unitCost,0))}</b></div>` : ""}
           <div><p>Stock crítico</p><b>${items.filter(i=>getStockStatus(i)==="critical").length}</b></div>
         </div>
         <table>
-          <thead><tr><th>SKU</th><th>Producto</th><th>Categoría</th><th>Stock</th><th>Mín.</th>${canEditInv ? "<th>Costo</th>" : ""}<th>P.Venta</th><th>Estado</th></tr></thead>
+          <thead><tr><th>SKU</th><th>Producto</th><th>Categoría</th><th>Stock</th><th>Mín.</th>${canSeeCost ? "<th>Costo</th>" : ""}<th>P.Venta</th><th>Estado</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </body></html>`);
@@ -1606,7 +1610,7 @@ export default function InventarioPage() {
     { key: "category", label: "Tipo" },
     { key: "supplier", label: "Proveedor" },
     { key: "currentStock", label: "Stock" },
-    ...(canEditInv ? [{ key: "unitCost" as SortKey, label: "Costo" }] : []),
+    ...(canSeeCost ? [{ key: "unitCost" as SortKey, label: "Costo" }] : []),
     { key: "salePrice", label: "P.Venta" },
   ];
 
@@ -1621,6 +1625,8 @@ export default function InventarioPage() {
           onEdit={() => { startEdit(detailItem); }}
           onAdjust={() => setAdjustItem(detailItem)}
           canEdit={canEditInv}
+          showCost={canSeeCost}
+          showMargin={canSeeProfit}
         />
       )}
       {adjustItem && (
@@ -1780,7 +1786,7 @@ export default function InventarioPage() {
                         </div>
                         <div className="text-right flex-shrink-0">
                           <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400">{fmtCurrency(item.salePrice)}</p>
-                          {canEditInv && <p className="text-xs text-slate-400 dark:text-slate-400">costo {fmtCurrency(item.unitCost)}</p>}
+                          {canSeeCost && <p className="text-xs text-slate-400 dark:text-slate-400">costo {fmtCurrency(item.unitCost)}</p>}
                           <div className="flex gap-1 mt-1.5 justify-end">
                             <button onClick={() => setQrItem(item)}
                               className="p-1.5 text-slate-400 dark:text-slate-400 hover:text-purple-600 dark:hover:text-purple-400 rounded-lg transition">
@@ -1867,7 +1873,7 @@ export default function InventarioPage() {
                                 )}
                               </div>
                             </td>
-                            {canEditInv && <td className="py-3 px-4 text-slate-600 dark:text-slate-400">{fmtCurrency(item.unitCost)}</td>}
+                            {canSeeCost && <td className="py-3 px-4 text-slate-600 dark:text-slate-400">{fmtCurrency(item.unitCost)}</td>}
                             <td className="py-3 px-4 text-emerald-600 dark:text-emerald-400 font-medium">{fmtCurrency(item.salePrice)}</td>
                             <td className="py-3 px-4 text-slate-500 dark:text-slate-400">{item.minStock} / {item.maxStock}</td>
                             <td className="py-3 px-4"><StockBadge status={status} /></td>

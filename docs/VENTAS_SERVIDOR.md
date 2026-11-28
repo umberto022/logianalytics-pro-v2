@@ -113,8 +113,9 @@ grande).
 ## Reglas de Firestore
 
 `firestore.rules` mantiene inventario y movimientos como antes (escriben Admin y Logística).
-Sobre las ventas, el rol Ventas solo lee y puede cambiar `paymentStatus`/`updatedAt` de una
-venta existente; no crea ni borra. Las ventas nuevas las crea el servidor o Admin.
+Sobre las ventas, el rol Ventas solo puede cambiar `paymentStatus`/`updatedAt` de una
+venta existente; no crea ni borra. Las ventas nuevas las crea el servidor o Admin. La lectura
+de inventario y ventas por perfil está en [COSTOS_POR_PERFIL.md](COSTOS_POR_PERFIL.md).
 
 ## Documentos comerciales (no fiscales)
 
