@@ -16,12 +16,16 @@
 // inventario ni movimientos desde el navegador.
 import { Timestamp, type Firestore, type DocumentSnapshot } from "firebase-admin/firestore";
 import {
-  SaleError, MISMATCH_MSG, buildInvoiceNumber, localInvoiceDay, fmtMoney, orderHash, quickHash,
+  SaleError, MISMATCH_MSG, buildInvoiceNumber, fmtMoney, orderHash, quickHash,
   type SaleOrderParams, type SaleOrderResult, type QuickSaleParams, type QuickSaleResult,
   type SaleActor, type PriceIssue,
 } from "@/lib/salesShared";
 import { evaluateSalePrice, priceProblemMessage, type PriceCheck } from "@/lib/salePricing";
 import { auditCol, maxDiscountFromSnap, policyDoc } from "@/lib/salesPolicyServer";
+import { DEFAULT_TIME_ZONE, invoiceDayOf, saleDayFor } from "@/lib/businessDay";
+
+/** Zona horaria de la empresa: decide el día del recibo (fecha y número). La resuelve la ruta. */
+export interface SaleServerOptions { timeZone?: string }
 
 const salesCol = (db: Firestore, ws: string) => db.collection("sales").doc(ws).collection("records");
 const movCol = (db: Firestore, ws: string) => db.collection("inventoryMovements").doc(ws).collection("records");
@@ -93,7 +97,7 @@ export function auditDetail(base: string, actor: SaleActor, checks: AcceptedPric
 }
 
 export async function registerSaleOrderServer(
-  db: Firestore, ws: string, params: SaleOrderParams, actor: SaleActor,
+  db: Firestore, ws: string, params: SaleOrderParams, actor: SaleActor, opts: SaleServerOptions = {},
 ): Promise<SaleOrderResult> {
   try {
     if (params.items.length === 0) return { ok: false, message: "Agrega al menos un producto" };
@@ -101,7 +105,9 @@ export async function registerSaleOrderServer(
     const saleOrderId = params.operationId;
     const lineRef = (i: number) => salesCol(db, ws).doc(`${saleOrderId}_${i}`);
     const movRef = (i: number) => movCol(db, ws).doc(`${saleOrderId}_m${i}`);
-    const invoiceNumber = buildInvoiceNumber(params.invoiceDay ?? localInvoiceDay(params.saleDate), saleOrderId);
+    // Día del recibo: el de la empresa, calculado aquí. No se usa el día que envíe el navegador.
+    const saleDay = saleDayFor(params.saleDate, opts.timeZone ?? DEFAULT_TIME_ZONE);
+    const invoiceNumber = buildInvoiceNumber(invoiceDayOf(saleDay), saleOrderId);
     // El NCF solo se guarda si una persona lo escribió; el sistema no fabrica números fiscales.
     const ncf = (params.ncf ?? "").trim();
     const reason = (params.priceReason ?? "").trim();
@@ -172,7 +178,7 @@ export async function registerSaleOrderServer(
           notes: params.notes ?? "",
           paymentStatus: params.paymentStatus,
           ...(dueTs ? { dueDate: dueTs } : {}),
-          saleDate: saleTs,
+          saleDate: saleTs, saleDay,
           totalRevenue, totalCost, profit: totalRevenue - totalCost,
         });
         tx.set(movRef(i), {
@@ -212,7 +218,7 @@ export async function registerSaleOrderServer(
 }
 
 export async function registerSaleServer(
-  db: Firestore, ws: string, params: QuickSaleParams, actor: SaleActor,
+  db: Firestore, ws: string, params: QuickSaleParams, actor: SaleActor, opts: SaleServerOptions = {},
 ): Promise<QuickSaleResult> {
   try {
     const itemRef = itemDoc(db, ws, params.inventoryId);
@@ -250,6 +256,7 @@ export async function registerSaleServer(
         ...priceFields(check, maxDiscountPct, reason, actor, now),
         route: params.route, zone: params.zone, client: params.client,
         saleDate: Timestamp.fromDate(params.saleDate),
+        saleDay: saleDayFor(params.saleDate, opts.timeZone ?? DEFAULT_TIME_ZONE),
         totalRevenue, totalCost, profit: totalRevenue - totalCost,
       });
       tx.update(itemRef, { currentStock: currentStock - params.quantity, updatedAt: now });

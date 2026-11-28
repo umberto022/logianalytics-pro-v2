@@ -93,6 +93,12 @@ convertida. Lo hace el servidor en una sola transacción, con el mismo control:
   (`totalRevenue`), y el precio de la solicitud en `grossUnitPrice`. Así el recibo, los reportes
   y el cierre de caja muestran lo que paga el cliente; la suma de las líneas es el total de
   productos de la solicitud. Las ventas del catálogo anteriores conservan sus importes.
+- El descuento de la solicitud se calcula sobre el subtotal y se reparte entre las líneas en
+  centavos con reparto acumulado (`allocateDiscountCents` en `src/lib/businessDay.ts`): la suma
+  es exactamente el descuento de la solicitud, no depende de qué línea sea la última y ninguna
+  línea se desvía más de un centavo. Cada línea guarda su parte en `catalogDiscountCents`. El
+  recibo usa el importe guardado de la línea, no cantidad × precio unitario redondeado. Si los
+  importes guardados de la solicitud no cuadran con sus líneas, no se convierte.
 - Queda `credito` si hay saldo (aparece en Cuentas por cobrar) o `pagado` si no (cuenta en el
   cierre de caja del día). No escribe sesiones de caja.
 - Una repetición devuelve la venta existente: los ids salen del id de la solicitud, así que no
@@ -122,6 +128,12 @@ Los recibos y las cotizaciones impresos son documentos comerciales internos, rot
 no fiscales en pantalla y en la salida impresa:
 
 - Recibo / comprobante de venta: numeración interna `VTA-AAMMDD-XXXX`, distinta de un NCF/e-NCF.
+  El día (`AAMMDD` y la fecha impresa) es el de la zona horaria de la empresa y lo calcula el
+  servidor (`src/lib/businessDay.ts`): la zona sale de `timeZone` de la empresa si existe, si
+  no de su país, si no `America/Santo_Domingo`. Una fecha elegida en el formulario es un día
+  calendario y no se convierte de zona; un instante (conversión del catálogo) sí. La venta
+  guarda ese día en `saleDay`. El día que envíe el navegador se ignora. Las ventas anteriores
+  conservan su número guardado y muestran el día que se eligió al registrarlas.
   Se titula "Recibo" solo si la venta está pagada; si queda saldo, "Comprobante de venta" con el
   saldo pendiente a la vista; si la venta no tiene estado de pago registrado, lo indica.
 - Cotización: se imprime a partir de una solicitud existente (`COT-<ref>-R<revisión>`), con la

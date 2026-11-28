@@ -28,6 +28,7 @@ import {
   computeByProduct, computeByClient,
 } from "@/lib/firestore/sales";
 import { fmtCurrency, fmt, fmtDate } from "@/lib/utils";
+import { dayAsLocalDate, displaySaleDay, invoiceDayOf } from "@/lib/businessDay";
 import { PeriodSelect } from "@/components/ui/PeriodSelect";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -517,12 +518,11 @@ function AnalyticsTab({ sales }: { sales: Sale[] }) {
 
 function CierreTab({ sales, uid }: { sales: Sale[]; uid: string }) {
   const { session, reload } = useCaja();
-  const today = new Date().toISOString().slice(0, 10);
+  // Día de hoy y día de cada venta como días calendario (no en UTC): de noche, el día UTC ya es
+  // el siguiente y las ventas de hoy dejaban de contarse.
+  const today = format(new Date(), "yyyy-MM-dd");
 
-  const todaySales = sales.filter((s) => {
-    const d = s.saleDate.toDate().toISOString().slice(0, 10);
-    return d === today;
-  });
+  const todaySales = sales.filter((s) => displaySaleDay(s, s.saleDate.toDate()) === today);
 
   const totalSales    = todaySales.reduce((s, v) => s + v.totalRevenue, 0);
   const totalItems    = todaySales.reduce((s, v) => s + v.quantity, 0);
@@ -844,7 +844,7 @@ export default function VentasPage() {
       setInvoice({
         invoiceNumber:  r.invoiceNumber,
         ncf:            r.ncf,
-        date:           new Date(formSnapshot.saleDate),
+        date:           dayAsLocalDate(formSnapshot.saleDate),
         client:         formSnapshot.client,
         clientRnc:      formSnapshot.clientRnc,
         clientAddress:  formSnapshot.clientAddress,
@@ -882,12 +882,12 @@ export default function VentasPage() {
       : [sale];
 
     // Generate invoice number from sale date + id
-    const d   = sale.saleDate.toDate();
-    const yy  = String(d.getFullYear()).slice(2);
-    const mm  = String(d.getMonth() + 1).padStart(2, "0");
-    const dd  = String(d.getDate()).padStart(2, "0");
+    // Día del recibo: el que guardó el servidor (zona de la empresa). Las ventas anteriores usan
+    // su número guardado; si no lo tienen, el día de la venta sin convertirlo a otra zona.
+    const day = displaySaleDay(sale, sale.saleDate.toDate());
+    const d   = dayAsLocalDate(day);
     const ref = (sale.saleOrderId ?? sale.id).slice(-4).toUpperCase();
-    const invoiceNumber = `FAC-${yy}${mm}${dd}-${ref}`;
+    const invoiceNumber = `FAC-${invoiceDayOf(day)}-${ref}`;
 
     const companyInfo = await resolveInvoiceCompanyInfo(profile);
 
@@ -908,6 +908,8 @@ export default function VentasPage() {
       items: orderItems.map((s) => ({
         name: s.productName, sku: s.sku, category: s.category,
         quantity: s.quantity, unitPrice: s.unitPrice, unitCost: s.unitCost,
+        // Venta del catálogo: el importe guardado de la línea (descuento repartido por centavos).
+        ...(s.quoteId ? { lineTotal: s.totalRevenue } : {}),
       })),
       ...companyInfo,
     });
@@ -915,7 +917,7 @@ export default function VentasPage() {
 
   function exportCSV() {
     const csv = Papa.unparse(sales.map((s) => ({
-      fecha:         fmtDate(s.saleDate),
+      fecha:         fmtDate(dayAsLocalDate(displaySaleDay(s, s.saleDate.toDate()))),
       producto:      s.productName,
       sku:           s.sku,
       cantidad:      s.quantity,
@@ -1323,7 +1325,7 @@ export default function VentasPage() {
                         </span>
                       </div>
                       <div className="flex items-center gap-3 text-xs text-slate-400 flex-wrap">
-                        <span>{fmtDate(s.saleDate)}</span>
+                        <span>{fmtDate(dayAsLocalDate(displaySaleDay(s, s.saleDate.toDate())))}</span>
                         <span className="font-mono">{s.sku}</span>
                         {s.client && <span>{s.client}</span>}
                         {s.route  && <span>{s.route}</span>}
@@ -1358,7 +1360,7 @@ export default function VentasPage() {
                         <tr key={s.id}
                           onClick={() => openSaleInvoice(s)}
                           className="border-t border-slate-50 dark:border-slate-700/50 hover:bg-brand-50 dark:hover:bg-slate-700/50 cursor-pointer transition-colors">
-                          <td className="py-2.5 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">{fmtDate(s.saleDate)}</td>
+                          <td className="py-2.5 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">{fmtDate(dayAsLocalDate(displaySaleDay(s, s.saleDate.toDate())))}</td>
                           <td className="py-2.5 px-4 font-medium max-w-[140px] truncate dark:text-slate-200">{s.productName}</td>
                           <td className="py-2.5 px-4 font-mono text-xs text-slate-500 dark:text-slate-400">{s.sku}</td>
                           <td className="py-2.5 px-4 dark:text-slate-200">{s.quantity}</td>

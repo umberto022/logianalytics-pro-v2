@@ -16,7 +16,8 @@
 //   El control compara con el precio de lista ese precio neto. Si queda fuera del rango de
 //   Ventas, Administración debe indicar el motivo para convertir.
 import { FieldValue, Timestamp, type Firestore, type DocumentSnapshot } from "firebase-admin/firestore";
-import { SaleError, buildInvoiceNumber, localInvoiceDay, fmtMoney, type SaleActor, type SaleFailure } from "@/lib/salesShared";
+import { SaleError, buildInvoiceNumber, fmtMoney, type SaleActor, type SaleFailure } from "@/lib/salesShared";
+import { DEFAULT_TIME_ZONE, allocateDiscountCents, dayInZone, invoiceDayOf } from "@/lib/businessDay";
 import { auditCol, maxDiscountFromSnap, policyDoc } from "@/lib/salesPolicyServer";
 import { auditDetail, checkPrices, priceFields, toFailure } from "@/lib/salesServer";
 
@@ -36,7 +37,8 @@ const itemDoc = (db: Firestore, ws: string, id: string) => db.collection("invent
 
 export async function convertQuoteToSaleServer(
   db: Firestore, ws: string, quoteId: string, actor: SaleActor,
-  opts: { invoiceDay?: string; priceReason?: string } = {},
+  // `timeZone`: zona de la empresa (la resuelve la ruta). `now`: solo para pruebas.
+  opts: { priceReason?: string; timeZone?: string; now?: Date } = {},
 ): Promise<QuoteConvertResult> {
   try {
     const saleOrderId = `cq-${quoteId}`;
@@ -95,18 +97,23 @@ export async function convertQuoteToSaleServer(
         unitPrice: effectivePrice(it.unitPriceCents), listPrice: snaps.get(it.inventoryId)!.data()!.salePrice,
       })));
 
-      // Neto por línea en centavos. El descuento de la solicitud se calculó sobre el subtotal, así
-      // que el redondeo por línea puede diferir en centavos: la diferencia va a la última línea para
-      // que la suma sea exactamente el total de productos de la solicitud.
-      const netCents = lines.map((it) => Math.round(it.quantity * it.unitPriceCents * (1 - catalogDiscountPct / 100)));
+      // Neto por línea en centavos. El descuento de la solicitud se calculó sobre el subtotal
+      // (src/lib/catalogPricing.ts), así que se reparte con el mismo criterio: reparto acumulado
+      // (allocateDiscountCents), cuya suma es exactamente ese descuento. Así la suma de las líneas
+      // es el total de productos de la solicitud sin ajustar ninguna línea a mano.
+      const grossCents = lines.map((it) => it.quantity * it.unitPriceCents);
+      const discountShares = allocateDiscountCents(grossCents, catalogDiscountPct);
+      const netCents = grossCents.map((g, i) => g - discountShares[i]);
       const productsTotalCents = quote.productsTotalCents as number | undefined;
-      if (typeof productsTotalCents === "number") {
-        const diff = productsTotalCents - netCents.reduce((a, b) => a + b, 0);
-        if (diff !== 0 && Math.abs(diff) <= lines.length) netCents[netCents.length - 1] += diff;
+      if (typeof productsTotalCents === "number" && productsTotalCents !== netCents.reduce((a, b) => a + b, 0)) {
+        // La solicitud guardada no coincide con sus propias líneas: no se registra una venta que no cuadra.
+        throw new SaleError("Los importes de la solicitud no cuadran con sus productos. Revisa la solicitud antes de convertirla.", "invalid");
       }
 
-      const now = Timestamp.now();
-      const invoiceNumber = buildInvoiceNumber(opts.invoiceDay ?? localInvoiceDay(now.toDate()), quoteId);
+      const now = opts.now ? Timestamp.fromDate(opts.now) : Timestamp.now();
+      // Día del recibo: el de la empresa en el momento de convertir (no el del servidor ni el del dispositivo).
+      const saleDay = dayInZone(now.toDate(), opts.timeZone ?? DEFAULT_TIME_ZONE);
+      const invoiceNumber = buildInvoiceNumber(invoiceDayOf(saleDay), quoteId);
       // El anticipo ya cobrado vive en quote.payments[]; aquí solo se refleja el saldo para que
       // Cuentas por Cobrar sepa cuánto falta. "credito" (no "pendiente") para que aparezca allí.
       const balanceDueCents = (quote.balanceDueCents as number | undefined) ?? 0;
@@ -124,7 +131,7 @@ export async function convertQuoteToSaleServer(
           inventoryId: it.inventoryId, sku: it.sku, productName: it.productName, category: it.category,
           quantity: it.quantity, unitPrice, unitCost,
           ...priceFields(checks[i], maxDiscountPct, reason, actor, now),
-          catalogDiscountPct, grossUnitPrice,
+          catalogDiscountPct, grossUnitPrice, catalogDiscountCents: discountShares[i],
           route: quote.deliveryMethod === "retiro" ? "Retiro en tienda" : `Entrega - ${quote.zone ?? ""}`,
           zone: quote.zone ?? (quote.deliveryMethod === "retiro" ? "Retiro" : ""),
           client: quote.customerName,
@@ -132,7 +139,7 @@ export async function convertQuoteToSaleServer(
           clientAddress: quote.address ?? "",
           notes: [it.variantLabel, quote.customerNote].filter(Boolean).join(" · "),
           paymentStatus,
-          saleDate: now,
+          saleDate: now, saleDay,
           totalRevenue, totalCost, profit: Math.round(netCents[i] - totalCost * 100) / 100,
           quoteId,
           advanceAmountCents: (quote.advanceAmountCents as number | undefined) ?? 0,
