@@ -13,7 +13,8 @@ import type { Department } from "@/types";
  *   costos, valor del inventario a costo).
  * - `profit`: ganancia y margen de las ventas (cualquier dato del que se deduzcan).
  *
- * Decisiones del negocio POR CONFIRMAR:
+ * Decisiones del negocio (noviembre de 2026): Compras y Logística conservan el costo de compra;
+ * Ventas no ve costo, ganancia ni margen, ni en pantalla ni en los datos.
  * - Compras ve el costo de compra (arma órdenes y negocia con proveedores) pero no la ganancia
  *   ni el margen de las ventas.
  * - Logística ve el costo de compra: hoy crea y edita productos (el costo unitario es un campo

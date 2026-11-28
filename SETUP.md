@@ -169,7 +169,9 @@ npx firebase-tools deploy --only firestore:rules,firestore:indexes
 ```
 
 Si un cambio necesita código y reglas a la vez, decida el orden antes de publicar para que ninguna
-pantalla quede sin acceso entre un paso y el otro.
+pantalla quede sin acceso entre un paso y el otro. Con las reglas actuales el orden es: primero el
+código, comprobar el acceso, después las reglas; para revertir, primero las reglas y después el
+código. Antes de publicar reglas, guarde una copia de las que están activas.
 
 ## 6. Estructura de Firestore
 

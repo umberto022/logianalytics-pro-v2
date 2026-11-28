@@ -17,7 +17,10 @@ Pantallas, exportaciones, hooks y rutas de servidor consultan ese módulo.
 
 Un rol desconocido o ausente no ve nada.
 
-### Decisiones del negocio por confirmar
+### Decisiones del negocio (noviembre de 2026)
+
+Compras y Logística conservan el acceso al costo de compra. Ventas queda sin acceso a costo,
+ganancia y margen, en pantalla y en los datos. Fundamento:
 
 - **Compras** ve el costo de compra (arma órdenes de compra) pero no ganancia ni margen.
 - **Logística** ve el costo de compra porque hoy crea y edita productos (el costo unitario es un

@@ -10,9 +10,9 @@ import type { Department } from "@/types";
 
 /**
  * Roles que reciben el reporte mensual (trae ingresos, ganancia y margen de la empresa).
- * DECISIÓN DE NEGOCIO PENDIENTE DE CONFIRMAR: qué perfiles deben recibirlo. Mientras no se
- * confirme otra cosa, solo los administradores. Para ampliarlo basta con cambiar esta lista
- * (el envío manual de prueba sigue siendo solo para administradores).
+ * Decisión del negocio (noviembre de 2026): lo recibe solo Administración. El interruptor
+ * MONTHLY_REPORTS_ENABLED gobierna también el envío de prueba, que sigue siendo solo para
+ * administradores.
  */
 export const MONTHLY_REPORT_RECIPIENT_ROLES: readonly Department[] = ["admin"];
 

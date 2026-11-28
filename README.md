@@ -120,6 +120,9 @@ flowchart TB
   venta, van por una ruta `/api` que valida la sesión y escribe con el Admin SDK.
 - **Datos por empresa.** Las colecciones se organizan por el identificador de la empresa (`workspaceId`), que
   comparten todos sus empleados. Las reglas exigen que la empresa esté activa y que el rol tenga permiso.
+- **Costo y ganancia según el perfil.** Administración ve costo, ganancia y margen; Compras y Logística ven
+  el costo de compra; Ventas no ve ninguno de los tres, ni en pantalla ni en los datos que recibe. Ver
+  [docs/COSTOS_POR_PERFIL.md](docs/COSTOS_POR_PERFIL.md).
 - **Sin servidor propio.** Vercel publica la aplicación y ejecuta las rutas `/api` y las tareas programadas
   de `vercel.json`. Firebase guarda la autenticación y los datos. No hay middleware.
 - **Fuera del dibujo, para no recargarlo.** El mapa de rutas usa teselas de OpenStreetMap. El servidor firma
@@ -251,6 +254,13 @@ flowchart TD
 La foto necesita las credenciales de Cloudinary y el aviso push necesita la clave web de Cloud Messaging y la
 cuenta de servicio. Sin ellas, la recepción y el aviso en el navegador siguen funcionando.
 
+La recepción y el ajuste de stock los guarda el servidor en una sola operación: existencias, movimientos,
+orden y auditoría quedan todos escritos o no se escribe nada, y repetir la misma operación no vuelve a sumar.
+No se puede recibir más de lo pendiente ni volver a recibir una orden cerrada. El alta y la edición de
+productos, la importación CSV, el conteo físico y el ajuste de insumos también escriben existencias y
+movimientos juntos. Detalle en [docs/INVENTARIO_ATOMICO.md](docs/INVENTARIO_ATOMICO.md) y
+[docs/INVENTARIO_ESCRITURAS.md](docs/INVENTARIO_ESCRITURAS.md).
+
 ### 4. Producción con costo real
 
 ```mermaid
@@ -329,10 +339,10 @@ flowchart TD
   s1["Omitido · no se envía nada"]
   d3{"¿Hay RESEND_API_KEY?"}
   x2["Error de configuración"]
-  r1(["Correo con el resumen del mes<br/>de cada empresa, enviado por Resend"])
-  u1(["Un usuario con sesión pide<br/>un reporte de prueba en Configuración"])
-  d4{"¿Hay RESEND_API_KEY?"}
-  x3["Error de configuración"]
+  r1(["Correo con el resumen del mes<br/>a los administradores de cada empresa activa"])
+  u1(["Un administrador pide<br/>un reporte de prueba en Configuración"])
+  d4{"¿MONTHLY_REPORTS_ENABLED vale true<br/>y hay RESEND_API_KEY?"}
+  x3["No se envía nada<br/>la respuesta indica el motivo"]
   r2(["Correo con el mes en curso<br/>a su propia dirección"])
 
   t1 --> d1
@@ -423,7 +433,7 @@ existen en el servidor.
 | `CRON_SECRET` | Autoriza las tareas programadas (16 caracteres o más) | `cambie-este-secreto-de-ejemplo` | Para cron |
 | `RESEND_API_KEY` | Envío del reporte por correo | `re_ejemplo_ficticio` | Para reportes |
 | `REPORT_FROM_EMAIL` | Remitente del reporte | `reportes@ejemplo.com` | Opcional |
-| `MONTHLY_REPORTS_ENABLED` | Activa el reporte mensual programado | `false` | Opcional |
+| `MONTHLY_REPORTS_ENABLED` | Activa el reporte mensual, programado y de prueba | `false` | Opcional |
 | `APP_BASE_URL` | Dirección pública para enlaces y reintentos | `https://mi-app.ejemplo.com` | Para WhatsApp |
 | `WHATSAPP_SENDING_ENABLED` | Interruptor del envío automático | `false` | Opcional |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID` | Cuenta de WhatsApp Cloud API | valores de la cuenta de Meta | Para WhatsApp |

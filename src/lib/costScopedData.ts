@@ -14,7 +14,9 @@ async function getProjected<T>(path: string, key: "items" | "sales", fallback: s
   const user = auth.currentUser;
   if (!user) throw new Error("Inicia sesión para continuar.");
   const token = await user.getIdToken();
-  const res = await fetch(path, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+  // `t` cambia en cada petición: una dirección que no se repite no puede servirse de una caché intermedia.
+  const url = `${path}${path.includes("?") ? "&" : "?"}t=${Date.now()}`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
   const body = await res.json().catch(() => null) as ({ ok?: boolean; message?: string } & Record<string, unknown>) | null;
   if (!res.ok || !body?.ok || !Array.isArray(body[key])) {
     throw new Error(typeof body?.message === "string" ? body.message : fallback);
