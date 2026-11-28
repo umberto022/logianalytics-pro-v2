@@ -11,6 +11,7 @@ export type AuditAction =
   | "purchase_receive"
   | "purchase_delete"
   | "sale_register"
+  | "sales_policy_update"
   | "customer_add"
   | "customer_update"
   | "customer_delete"

@@ -7,7 +7,7 @@
 // Requiere `firebase emulators:start --only firestore,auth --project
 // demo-logianalytics-test` corriendo en 127.0.0.1:8080 (Firestore) y
 // 127.0.0.1:9099 (Auth). Ejecutar con `npm run test:integration`.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { doc, getDoc, collection, query, where, getDocs } from "firebase/firestore";
@@ -25,6 +25,19 @@ import type { Sale } from "@/types";
 
 const ADMIN_A_UID = "int-admin-a";
 const ADMIN_B_UID = "int-admin-b";
+const SELLER_A_UID = "int-seller-a";
+
+// La conversión en venta la hace el servidor: el `fetch` del cliente hacia esa ruta se redirige
+// al handler real; cualquier otra petición (p. ej. la limpieza del emulador) sigue por la red.
+const realFetch = globalThis.fetch;
+async function routeFetch(input: RequestInfo | URL, init?: RequestInit) {
+  const url = new URL(String(input), "http://localhost");
+  if (url.pathname !== "/api/catalogo/solicitudes/convertir") return realFetch(input as RequestInfo, init);
+  const { POST } = await import("@/app/api/catalogo/solicitudes/convertir/route");
+  return POST(new NextRequest(url, init as ConstructorParameters<typeof NextRequest>[1]));
+}
+const auditEvents = async (ws: string) =>
+  (await getAdminDb().collection("auditLog").doc(ws).collection("events").get()).docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown> & { id: string }));
 const PASSWORD = "test-password-123!";
 
 async function seedUser(uid: string, email: string, data: Record<string, unknown>) {
@@ -56,6 +69,7 @@ async function callPublicRoute(method: "GET" | "POST", slug: string, body?: unkn
 }
 
 beforeAll(async () => {
+  vi.stubGlobal("fetch", routeFetch);
   // Limpia cualquier resto de una corrida anterior contra el mismo emulador.
   await fetch(
     `http://127.0.0.1:8080/emulator/v1/projects/demo-logianalytics-test/databases/(default)/documents`,
@@ -68,11 +82,14 @@ beforeAll(async () => {
   await seedUser(ADMIN_B_UID, "admin-b@integration.test", {
     role: "admin", workspaceId: ADMIN_B_UID, enabledModules: ["catalogo"], fullName: "Admin B",
   });
+  await seedUser(SELLER_A_UID, "seller-a@integration.test", { role: "ventas", workspaceId: ADMIN_A_UID, fullName: "Vendedora A" });
 });
 
 afterAll(async () => {
   await getAdminAuth().deleteUser(ADMIN_A_UID).catch(() => {});
   await getAdminAuth().deleteUser(ADMIN_B_UID).catch(() => {});
+  await getAdminAuth().deleteUser(SELLER_A_UID).catch(() => {});
+  vi.unstubAllGlobals();
 });
 
 describe("Recorrido integrado del catálogo (emulador real, código real)", () => {
@@ -165,7 +182,27 @@ describe("Recorrido integrado del catálogo (emulador real, código real)", () =
     const before = (await listInventory(ADMIN_A_UID)).find((i) => i.id === productId)!;
     expect(before.currentStock).toBe(5);
 
-    const converted = await convertQuoteToSale(ADMIN_A_UID, quoteId, { by: "Admin A" });
+    // Ventas no convierte: ni por la ruta del servidor ni queda nada escrito.
+    await signIn("seller-a@integration.test");
+    const denied = await convertQuoteToSale(ADMIN_A_UID, quoteId, { by: "Vendedora A" });
+    expect(denied.ok).toBe(false);
+    expect(denied.code).toBe("forbidden");
+    expect(denied.message).toMatch(/Solo Administración/);
+    expect((await getAdminDb().collection("sales").doc(ADMIN_A_UID).collection("records").get()).size).toBe(0);
+    expect((await getAdminDb().collection("inventory").doc(ADMIN_A_UID).collection("items").doc(productId).get()).data()!.currentStock).toBe(5);
+    await signIn("admin-a@integration.test");
+
+    // Precio efectivo 400 (lista 500 menos el 20 % del catálogo) y política 0 %: queda fuera del
+    // rango de Ventas. Administración solo puede convertir indicando el motivo; sin él no se escribe nada.
+    const noReason = await convertQuoteToSale(ADMIN_A_UID, quoteId, { by: "Admin A" });
+    expect(noReason.ok).toBe(false);
+    expect(noReason.code).toBe("price_not_allowed");
+    expect(noReason.message).toMatch(/fuera del rango de Ventas .* escribe el motivo/);
+    expect((await getAdminDb().collection("sales").doc(ADMIN_A_UID).collection("records").get()).size).toBe(0);
+    expect((await getAdminDb().collection("inventory").doc(ADMIN_A_UID).collection("items").doc(productId).get()).data()!.currentStock).toBe(5);
+    expect((await listQuotes(ADMIN_A_UID))[0].status).toBe("confirmado");
+
+    const converted = await convertQuoteToSale(ADMIN_A_UID, quoteId, { by: "Admin A", priceReason: "Descuento por volumen del catálogo" });
     expect(converted.ok).toBe(true);
     expect(converted.saleOrderId).toBeTruthy();
 
@@ -175,10 +212,27 @@ describe("Recorrido integrado del catálogo (emulador real, código real)", () =
     const salesSnap = await getDocs(query(collection(db, "sales", ADMIN_A_UID, "records"), where("quoteId", "==", quoteId)));
     expect(salesSnap.size).toBe(1); // una sola venta por la conversión
     const sale = salesSnap.docs[0].data() as Sale;
-    expect(sale.totalRevenue).toBe(2000); // ingreso real de la venta: 4 x RD$500 (sin descontar el descuento del ingreso bruto)
+    expect(sale.totalRevenue).toBe(1600); // ingreso neto de la venta: 4 x RD$400 (RD$500 menos el 20 % del catálogo)
     expect(sale.balanceDueCents).toBe(toCents(1000));
     expect(sale.advanceAmountCents).toBe(toCents(800));
     expect(sale.paymentStatus).toBe("credito"); // NO "pendiente" (invisible en Cuentas por Cobrar) ni "pagado" (falso)
+
+    // Control de precio del servidor: precio de lista 500, efectivo 400 por el 20 % del catálogo.
+    // Queda como autorización de Administración, con el motivo y quién autorizó.
+    expect(sale).toMatchObject({
+      unitPrice: 400, grossUnitPrice: 500, listPrice: 500, discountPct: 20, catalogDiscountPct: 20, priceMaxDiscountPct: 0, priceOverride: true,
+      priceReason: "Descuento por volumen del catálogo",
+      priceAuthorizedBy: { uid: ADMIN_A_UID, name: "Admin A", role: "admin" },
+      registeredBy: { uid: ADMIN_A_UID, name: "Admin A", role: "admin" },
+    });
+    expect(salesSnap.docs[0].id).toBe(`cq-${quoteId}_0`);
+    const movs = await getAdminDb().collection("inventoryMovements").doc(ADMIN_A_UID).collection("records").where("movementType", "==", "sale").get();
+    expect(movs.docs.map((d) => d.id)).toEqual([`cq-${quoteId}_m0`]);
+    const audit = (await auditEvents(ADMIN_A_UID)).filter((e) => e.action === "sale_register");
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ id: `venta_cq-${quoteId}`, actorUid: ADMIN_A_UID, actorRole: "admin" });
+    expect(String(audit[0].detail)).toContain("precio fuera del rango autorizado por Admin A (Administración)");
+    expect(String(audit[0].detail)).toContain("motivo: Descuento por volumen del catálogo");
 
     const q = (await listQuotes(ADMIN_A_UID))[0];
     expect(q.status).toBe("convertida");
@@ -198,6 +252,9 @@ describe("Recorrido integrado del catálogo (emulador real, código real)", () =
 
     const salesSnap = await getDocs(query(collection(db, "sales", ADMIN_A_UID, "records"), where("quoteId", "==", quoteId)));
     expect(salesSnap.size).toBe(1); // sigue siendo una sola venta
+    const movs = await getAdminDb().collection("inventoryMovements").doc(ADMIN_A_UID).collection("records").where("movementType", "==", "sale").get();
+    expect(movs.size).toBe(1); // un solo movimiento
+    expect((await auditEvents(ADMIN_A_UID)).filter((e) => e.action === "sale_register")).toHaveLength(1); // y un solo evento de auditoría
   });
 
   it("7b. Cobrar el saldo restante con \"Marcar pagado\" (flujo habitual de Cuentas por Cobrar): saldo queda en cero, sin pago duplicado", async () => {
