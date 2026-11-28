@@ -54,7 +54,8 @@ export async function GET(req: NextRequest) {
 
     return noStoreJson({ workspaces });
   } catch (e) {
-    return noStoreJson({ error: String(e) }, { status: 500 });
+    console.error("[api/admin/workspaces] error interno:", e);
+    return noStoreJson({ error: "No se pudo completar la operación. Intenta de nuevo." }, { status: 500 });
   }
 }
 
@@ -90,6 +91,7 @@ export async function PATCH(req: NextRequest) {
     await ref.update(patch);
     return noStoreJson({ ok: true });
   } catch (e) {
-    return noStoreJson({ error: String(e) }, { status: 500 });
+    console.error("[api/admin/workspaces] error interno:", e);
+    return noStoreJson({ error: "No se pudo completar la operación. Intenta de nuevo." }, { status: 500 });
   }
 }

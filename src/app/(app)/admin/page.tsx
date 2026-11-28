@@ -788,7 +788,8 @@ function CompanyTeamModal({
                 </div>
                 <select
                   value={m.role}
-                  disabled={savingRole === m.uid}
+                  disabled={savingRole === m.uid || m.isOwner}
+                  title={m.isOwner ? "El área del dueño de la empresa no se cambia" : undefined}
                   onChange={(e) => handleRoleChange(m.uid, e.target.value as Department)}
                   className={`flex-shrink-0 text-xs font-bold px-2 py-1 rounded-lg border ${DEPT_META[m.role].color} disabled:opacity-50`}
                 >
