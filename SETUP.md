@@ -1,93 +1,166 @@
-# LogiAnalytics Pro v2 — Setup
+# LogiAnalytics Pro V2 — Configuración y publicación
 
-## Stack
-- **Frontend**: Next.js 14 + TypeScript + Tailwind CSS
-- **Auth**: Firebase Authentication (email/password + Google)
-- **Database**: Firestore (tiempo real, sin SQLite)
-- **Storage**: Firebase Storage (exportaciones)
-- **Hosting**: Vercel (Next.js y rutas API)
+Guía para preparar el proyecto, ejecutarlo en local, probarlo y publicarlo. La visión general, la
+arquitectura y los flujos están en [README.md](README.md).
 
-## 1. Crear proyecto Firebase
+## Componentes
 
-1. Ve a https://console.firebase.google.com
-2. Crea un nuevo proyecto
-3. Activa **Authentication** → Sign-in methods → Email/Password + Google
-4. Activa **Firestore Database** → Modo producción
-5. En Configuración del proyecto → Agrega una app Web
-6. Copia las credenciales
+| Componente | Uso |
+|---|---|
+| Next.js 14 (App Router) + TypeScript + Tailwind CSS | Aplicación web y rutas `/api` |
+| Firebase Authentication | Acceso con correo y contraseña o con Google |
+| Firestore | Datos de cada empresa y reglas de acceso |
+| Vercel | Publicación, rutas del servidor y tareas programadas (`vercel.json`) |
+| Cloudinary | Fotos de productos, recepciones, perfiles y logos (opcional) |
+| Resend | Reporte mensual por correo (opcional) |
+| WhatsApp Cloud API y QStash | Aviso de nuevas solicitudes del catálogo (opcional, apagado por defecto) |
 
-## 2. Configurar variables de entorno
+Firebase Storage no se usa: las fotos van a Cloudinary.
+
+## 1. Crear el proyecto de Firebase
+
+1. En <https://console.firebase.google.com> cree un proyecto.
+2. **Authentication** → Método de acceso → active *Correo electrónico/contraseña* y *Google*.
+3. **Firestore Database** → cree la base en modo producción.
+4. **Configuración del proyecto** → *Tus apps* → agregue una app web y copie su configuración.
+5. **Configuración del proyecto** → *Cuentas de servicio* → genere una clave privada. Ese JSON es un
+   secreto: no lo suba al repositorio ni lo comparta.
+
+Use un proyecto de Firebase distinto para pruebas. Una copia local o una vista previa conectada al
+proyecto de producción modifica datos reales.
+
+## 2. Variables de entorno
 
 ```bash
 cp .env.local.example .env.local
 ```
 
-Rellena `.env.local` con tus credenciales de Firebase.
+[.env.local.example](.env.local.example) lista todas las variables, agrupadas y con valores
+ficticios. La tabla del [README](README.md#variables-de-entorno) explica para qué sirve cada una.
 
-## 3. Instalar y ejecutar en desarrollo
+| Para | Variables mínimas |
+|---|---|
+| Abrir la aplicación e iniciar sesión | Las seis `NEXT_PUBLIC_FIREBASE_*` de la app web |
+| Rutas del servidor (ventas, política de precios, conversión de solicitudes, equipo, operador) | `FIREBASE_SERVICE_ACCOUNT_JSON` |
+| Fotos | `NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` |
+| Tareas programadas | `CRON_SECRET` |
+| Reporte mensual | `RESEND_API_KEY`, `CRON_SECRET` y `MONTHLY_REPORTS_ENABLED=true` |
+| Aviso por WhatsApp | Las `WHATSAPP_*`, `APP_BASE_URL` y `WHATSAPP_SENDING_ENABLED=true` (ver [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md)) |
+
+Reglas:
+
+- Las variables `NEXT_PUBLIC_*` llegan al navegador. Un secreto nunca lleva ese prefijo.
+- Los interruptores (`MONTHLY_REPORTS_ENABLED`, `WHATSAPP_SENDING_ENABLED`) solo se activan con el
+  valor exacto `true`. Vacíos o ausentes, no se envía nada aunque haya credenciales.
+- En Vercel las variables se definen por entorno (Production y Preview) en el panel del proyecto.
+
+## 3. Ejecutar en local
+
+Requisitos: Node.js 18.17 o superior.
 
 ```bash
-cd logi_analytics_pro_v2
 npm install
 npm run dev
 ```
 
-Abre http://localhost:3000
+Abra <http://localhost:3000>.
 
-## 4. Desplegar en Vercel
+### Con emuladores, sin tocar un proyecto real
 
-La aplicación requiere servidor para las rutas `/api`, webhooks y tareas programadas.
-Vercel publica la aplicación; Firebase mantiene autenticación, datos y reglas.
-No publicar la carpeta `out`: puede contener una exportación antigua y no ejecuta las rutas API.
+Los emuladores de Firebase necesitan **Java 21 o superior** y la CLI de Firebase
+(`npm install -g firebase-tools`, o `npx firebase-tools`).
+
+```bash
+npm run sandbox:emulators
+```
+
+Para que la aplicación los use, defina en `.env.local` las variables del bloque «Solo desarrollo local
+con emuladores» de la plantilla. No las defina en Vercel.
+
+## 4. Pruebas
+
+```bash
+npm test                                           # unitarias y de componentes
+firebase emulators:start --only firestore,auth --project demo-logianalytics-test   # en otra terminal
+npm run test:rules                                 # reglas de Firestore, contra el emulador
+npx vitest run --config vitest.integration.config.ts --no-file-parallelism   # integración, en serie
+npm run build                                      # compilación
+```
+
+- Las pruebas de integración y de reglas necesitan el emulador en marcha (Firestore en el puerto 8080
+  y Authentication en el 9099).
+- La integración se ejecuta **en serie**: varios archivos limpian el mismo emulador y en paralelo se
+  pisan entre sí.
+- Las pruebas solo usan datos ficticios y el proyecto `demo-logianalytics-test`, que no existe fuera
+  del emulador.
+- `npm run lint` todavía no está configurado: al ejecutarlo, Next.js abre su asistente interactivo.
+
+## 5. Publicar en Vercel
+
+La aplicación necesita servidor para las rutas `/api`, los webhooks y las tareas programadas. Vercel
+publica la aplicación; Firebase mantiene la autenticación, los datos y las reglas. No publique la
+carpeta `out`: puede contener una exportación antigua y no ejecuta las rutas del servidor.
 
 ### Preparación (una vez por equipo)
 
-Desde la raíz del proyecto, con Node.js y npm instalados:
+Desde la raíz del proyecto:
 
 ```powershell
 npx vercel login
 npx vercel link --project logianalytics-pro-v2
 ```
 
-Selecciona el equipo propietario del proyecto existente. Comprueba que `.vercel/project.json`
-corresponde a `logianalytics-pro-v2` antes de publicar. No crear un proyecto nuevo por accidente.
-`npx` puede solicitar instalar la CLI de Vercel si no está disponible.
+Seleccione el equipo propietario del proyecto existente y compruebe que la carpeta `.vercel`
+corresponde a `logianalytics-pro-v2` antes de publicar, para no crear un proyecto nuevo por accidente.
 
-En Vercel, comprueba el framework **Next.js**, el comando de build `npm run build`
-y el directorio de salida predeterminado del framework (no `out`).
-Configura las variables necesarias por entorno, usando `.env.local.example` como referencia;
-los secretos permanecen en el servidor, nunca en variables `NEXT_PUBLIC_*`.
-Una vista previa que use Firebase de producción también puede modificar datos reales:
-usa servicios de prueba para verificar ventas, facturas y mensajes.
+En Vercel, compruebe el framework **Next.js**, el comando de build `npm run build` y el directorio de
+salida predeterminado del framework (no `out`).
 
 ### Vista previa y producción
 
+El proyecto de Vercel está conectado al repositorio:
+
+- Cada rama y cada pull request generan una **vista previa**.
+- Al integrar en `master`, Vercel puede generar por sí solo el despliegue de **producción**. El
+  proyecto tiene configurado un paso que a veces omite ese build, así que el resultado no está
+  garantizado en ningún sentido: **compruebe siempre en Vercel qué pasó antes de publicar a mano**.
+
+Antes de publicar, anote el despliegue que está activo para poder volver a él:
+
 ```powershell
-# Publicar una vista previa; no cambia el dominio de producción.
+npx vercel ls logianalytics-pro-v2 --prod
+npx vercel inspect logianalytics-pro-v2.vercel.app
+```
+
+Publicación manual, cuando haga falta:
+
+```powershell
+# Vista previa; no cambia el dominio de producción.
 npm run deploy
 
-# Publicar en producción, únicamente al decidir liberar los cambios.
+# Producción, únicamente al decidir liberar los cambios.
 npm run deploy:prod
 ```
 
-Vercel ejecuta el build remoto. No hace falta compilar dos veces para publicar.
-Antes de liberar, revisar los cambios y verificar únicamente las funciones afectadas.
-Tras publicar, revisar el build y comprobar acceso y las rutas API modificadas.
-Los cron de `vercel.json` corresponden a producción; comprobar su configuración al liberar.
+Vercel ejecuta el build remoto; no hace falta compilar dos veces. Después de publicar, compruebe que
+el despliegue activo corresponde al commit esperado, que la aplicación carga y permite iniciar sesión,
+y las rutas del servidor que cambiaron. Las tareas programadas de `vercel.json` solo se ejecutan en
+producción.
 
-Para recuperar una versión anterior desde el proyecto vinculado:
+Para volver a un despliegue anterior:
 
 ```powershell
-npx vercel rollback
+npx vercel rollback <url-del-despliegue-anterior>
 ```
 
-El rollback de la aplicación no revierte datos, reglas ni cambios externos.
-Después de un rollback, Vercel desactiva la asignación automática del dominio;
-revisar la liberación siguiente y usar `vercel promote` cuando corresponda.
+La reversión de la aplicación no revierte datos, reglas ni cambios externos. Después de una
+reversión, Vercel deja de asignar el dominio automáticamente: revise la liberación siguiente y use
+`npx vercel promote` cuando corresponda.
 
-### Reglas de Firebase (publicación independiente)
+### Reglas de Firestore (publicación independiente)
 
-Solo cuando se hayan modificado y validado las reglas o los índices:
+Publicar la aplicación no publica las reglas, ni al revés. Solo cuando se hayan modificado y validado
+las reglas o los índices:
 
 ```powershell
 npx firebase-tools login
@@ -95,33 +168,39 @@ npx firebase-tools use TU_PROJECT_ID
 npx firebase-tools deploy --only firestore:rules,firestore:indexes
 ```
 
-`firebase.json` conserva Firestore y emuladores; ya no configura hosting estático.
-Las reglas de Storage se deben configurar y publicar por separado si se utilizan.
+Si un cambio necesita código y reglas a la vez, decida el orden antes de publicar para que ninguna
+pantalla quede sin acceso entre un paso y el otro.
 
-Referencias: [Vercel deploy](https://vercel.com/docs/cli/deploy) y
-[rollback](https://vercel.com/docs/instant-rollback).
+## 6. Estructura de Firestore
 
-## 5. Estructura de Firestore
+Los datos de una empresa se agrupan por su identificador (`workspaceId`), que es el del usuario
+dueño y que comparten todos sus empleados.
 
 ```
-users/{userId}              → Perfil del usuario
-companies/{companyId}       → Datos de empresa
-inventory/{userId}/items/{itemId}           → Inventario
-inventoryMovements/{userId}/records/{id}    → Movimientos de stock
-sales/{userId}/records/{saleId}             → Ventas
+users/{uid}                                   → perfil: rol, empresa (workspaceId) y estado
+companies/{companyId}                         → datos fiscales y de identidad de la empresa
+inventory/{workspaceId}/items/{id}            → productos
+inventoryMovements/{workspaceId}/records/{id} → movimientos de stock
+sales/{workspaceId}/records/{id}              → ventas (las escribe el servidor)
+salesPolicy/{workspaceId}                     → política de precios (solo por el servidor)
+purchaseOrders/{workspaceId}/orders/{id}      → órdenes de compra
+customers/{workspaceId}/records/{id}          → clientes
+users/{workspaceId}/suppliers | routes | rawMaterials | rawMaterialMovements | productionRecords
+caja/{workspaceId}/sessions/{id}              → aperturas y cierres de caja
+conteos/{workspaceId}/records/{id}            → conteos de inventario
+auditLog/{workspaceId}/events/{id}            → auditoría de actividad
+catalogSettings/{workspaceId}                 → configuración del catálogo público
+catalogQuotes/{workspaceId}/records/{id}      → solicitudes del catálogo
+whatsappNotifications/{workspaceId}/jobs/{id} → avisos por WhatsApp y sus eventos
+electronicInvoices/{workspaceId}/records/{id} → facturación electrónica (pendiente)
+feedback/{uid}/reports/{id}                   → comentarios enviados desde la aplicación
 ```
 
-## Mejoras vs versión anterior (Streamlit + SQLite)
+Roles: `admin`, `ventas`, `compras` y `logistica`. Las reglas (`firestore.rules`) exigen empresa
+activa y rol con permiso. Las colecciones que no tienen regla solo son accesibles desde el servidor.
 
-| Aspecto        | v1 (Streamlit)         | v2 (Next.js + Firebase)           |
-|----------------|------------------------|-----------------------------------|
-| Auth           | SHA-256 sin salt       | Firebase Auth (industry standard) |
-| Base de datos  | SQLite local           | Firestore (nube, tiempo real)     |
-| Frontend       | Python/Streamlit       | React + TypeScript                |
-| UI             | Básica                 | shadcn/ui + Tailwind CSS          |
-| Escalabilidad  | ~100 usuarios          | Millones de usuarios              |
-| Seguridad      | Sin rate limiting      | Firebase Auth nativo              |
-| Login social   | No                     | Google Sign-In                    |
-| Hosting        | Local                  | Vercel (Next.js + API)     |
-| PWA            | Meta tags sin soporte  | Manifest + offline ready          |
-| Tipos          | Sin type hints         | TypeScript estricto               |
+## Documentos relacionados
+
+- [README.md](README.md): arquitectura, flujos y estado de las funciones.
+- [docs/VENTAS_SERVIDOR.md](docs/VENTAS_SERVIDOR.md): registro de ventas y política de precios en el servidor.
+- [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md) y [PRODUCCION_WHATSAPP.md](PRODUCCION_WHATSAPP.md): aviso por WhatsApp.
