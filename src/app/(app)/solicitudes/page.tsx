@@ -212,6 +212,9 @@ function QuoteDetail({ quote, settings, workspaceId, by, isAdmin, idToken, onClo
 }) {
   const [shipping, setShipping] = useState(quote.shippingCents !== undefined ? String(quote.shippingCents / 100) : "");
   const [busy, setBusy] = useState(false);
+  // Motivo del precio fuera del rango de Ventas: se pide cuando el servidor lo exige al convertir.
+  const [needsPriceReason, setNeedsPriceReason] = useState(false);
+  const [priceReason, setPriceReason] = useState("");
   const [advanceAmount, setAdvanceAmount] = useState(quote.advanceAmountCents ? String(quote.advanceAmountCents / 100) : "");
   const [advanceMethod, setAdvanceMethod] = useState("");
   const [notifJob, setNotifJob] = useState<WhatsappNotificationJob | null>(null);
@@ -445,14 +448,26 @@ function QuoteDetail({ quote, settings, workspaceId, by, isAdmin, idToken, onClo
                   Hay ítems por encargo — la conversión se bloqueará hasta que haya stock de TODOS los productos (no se vende parcialmente, para no descuadrar descuento/anticipo).
                 </p>
               )}
+              {isAdmin && needsPriceReason && (
+                <div>
+                  <label htmlFor="convert-price-reason" className="block text-xs font-semibold text-amber-700 dark:text-amber-300 mb-1">Motivo del precio fuera del rango (obligatorio)</label>
+                  <input id="convert-price-reason" value={priceReason} maxLength={300} onChange={(e) => setPriceReason(e.target.value)}
+                    placeholder="Mínimo 5 caracteres; queda en la venta y en la auditoría"
+                    className="w-full text-sm border border-amber-200 dark:border-amber-500/30 dark:bg-slate-800 dark:text-slate-100 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500" />
+                </div>
+              )}
               {isAdmin ? (
-                <button disabled={busy} onClick={() => run(() => convertQuoteToSale(workspaceId, quote.id, { by }))}
+                <button disabled={busy} onClick={() => run(async () => {
+                    const r = await convertQuoteToSale(workspaceId, quote.id, { by, priceReason });
+                    if (!r.ok && r.code === "price_not_allowed") setNeedsPriceReason(true);
+                    return r;
+                  })}
                   className="w-full py-2.5 bg-brand-600 hover:bg-brand-700 text-white text-sm font-semibold rounded-lg transition disabled:opacity-50 flex items-center justify-center gap-2">
                   <Package size={15} /> Convertir en venta
                 </button>
               ) : (
                 <p className="text-xs text-slate-400 flex items-center gap-1.5 justify-center py-1">
-                  <AlertTriangle size={13} /> Solo un administrador puede convertir el pedido en venta (necesita permisos de inventario).
+                  <AlertTriangle size={13} /> Solo un administrador puede convertir el pedido en venta.
                 </p>
               )}
             </>

@@ -6,6 +6,8 @@ import toast from "react-hot-toast";
 import { format } from "date-fns";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRole } from "@/hooks/useRole";
+import { useSalesPolicy } from "@/hooks/useSalesPolicy";
+import { evaluateSalePrice, isOutsideRange, priceProblemMessage, fmtPct, PRICE_REASON_MIN, PRICE_REASON_MAX } from "@/lib/salePricing";
 import { listInventory } from "@/lib/firestore/inventory";
 import { registerSale, newSaleOperationId } from "@/lib/firestore/sales";
 import { fmtCurrency, fmt } from "@/lib/utils";
@@ -19,7 +21,9 @@ interface Props {
 
 export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
   const { user } = useAuth();
-  const { workspaceId } = useRole();
+  const { workspaceId, isAdmin } = useRole();
+  const { policy: salesPolicy } = useSalesPolicy(isOpen);
+  const [priceReason, setPriceReason] = useState("");
   const [items,  setItems]  = useState<InventoryItem[]>([]);
   const [saving, setSaving] = useState(false);
   const operationIdRef = useRef<string | null>(null);
@@ -49,6 +53,8 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
   }, [isOpen, onClose]);
 
   const selected = items.find((i) => i.id === form.inventoryId);
+  // Administración debe indicar el motivo si el precio queda fuera del rango de Ventas.
+  const adminNeedsPriceReason = isAdmin && !!selected && isOutsideRange(form.unitPrice, selected.salePrice, salesPolicy?.maxDiscountPct ?? 0);
   const total  = form.quantity * form.unitPrice;
   const cost   = form.quantity * (selected?.unitCost ?? 0);
   const profit = total - cost;
@@ -58,9 +64,21 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
     e.preventDefault();
     if (!form.inventoryId || !user || submittingRef.current) return;
     if (form.quantity < 1) { toast.error("La cantidad debe ser al menos 1"); return; }
-    if (form.unitPrice <= 0) { toast.error("El precio debe ser mayor a 0"); return; }
+    if (form.unitPrice < 0) { toast.error("El precio no puede ser negativo"); return; }
     if (selected && form.quantity > selected.currentStock) {
       toast.error(`Stock insuficiente (disponible: ${selected.currentStock})`); return;
+    }
+    // Aviso antes de enviar; quien decide el precio es el servidor.
+    const reason = adminNeedsPriceReason ? priceReason.trim() : "";
+    if (!isAdmin && form.unitPrice <= 0) {
+      toast.error("El precio cero está reservado a Administración. Escribe un precio mayor que cero."); return;
+    }
+    if (selected && salesPolicy) {
+      const check = evaluateSalePrice({
+        role: isAdmin ? "admin" : "ventas", unitPrice: form.unitPrice, listPrice: selected.salePrice,
+        maxDiscountPct: salesPolicy.maxDiscountPct, reason,
+      });
+      if (!check.ok) { toast.error(priceProblemMessage(selected.name, check, fmtCurrency)); return; }
     }
     submittingRef.current = true;
     setSaving(true);
@@ -74,6 +92,7 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
       zone: "",
       client: form.client,
       saleDate: new Date(form.saleDate),
+      ...(reason ? { priceReason: reason } : {}),
     });
     submittingRef.current = false;
     setSaving(false);
@@ -81,6 +100,7 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
       operationIdRef.current = null;
       toast.success(r.message);
       setForm((p) => ({ ...p, quantity: 1, route: "", client: "" }));
+      setPriceReason("");
       onSuccess?.();
       onClose();
     } else {
@@ -168,7 +188,7 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
               <div>
                 <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1.5 dark:text-slate-400">Precio ($)</label>
                 <input
-                  type="number" min={0.01} step="0.01"
+                  type="number" min={isAdmin ? 0 : 0.01} step="0.01"
                   value={form.unitPrice}
                   onChange={(e) => setForm((p) => ({ ...p, unitPrice: Number(e.target.value) }))}
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
@@ -193,6 +213,27 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
                 />
               </div>
             </div>
+
+            {salesPolicy && !isAdmin && (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {salesPolicy.maxDiscountPct > 0
+                  ? `Puedes cobrar desde ${fmtPct(salesPolicy.maxDiscountPct)} % menos hasta el precio de lista. Fuera de ese rango lo autoriza Administración.`
+                  : "Solo puedes cobrar el precio de lista. Otro precio lo autoriza Administración."}
+              </p>
+            )}
+            {adminNeedsPriceReason && (
+              <div>
+                <label htmlFor="quick-price-reason" className="block text-xs font-semibold text-amber-700 uppercase tracking-wide mb-1.5 dark:text-amber-300">
+                  Motivo del precio fuera del rango (obligatorio)
+                </label>
+                <input
+                  id="quick-price-reason" value={priceReason} maxLength={PRICE_REASON_MAX}
+                  onChange={(e) => setPriceReason(e.target.value)}
+                  placeholder={`Mínimo ${PRICE_REASON_MIN} caracteres; queda en la venta y en la auditoría`}
+                  className="w-full px-3 py-2.5 border border-amber-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 bg-amber-50 dark:border-amber-500/30 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+            )}
 
             {/* Live profit preview */}
             <div className="bg-gradient-to-r from-slate-50 to-brand-50 rounded-xl px-4 py-3 border border-slate-100 flex items-center gap-0 divide-x divide-slate-200 dark:from-slate-700/40 dark:to-brand-500/10 dark:border-slate-700 dark:divide-slate-700">

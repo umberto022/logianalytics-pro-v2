@@ -192,6 +192,23 @@ export interface Sale {
   totalRevenue: number;
   totalCost: number;
   profit: number;
+  /**
+   * Control de precio (ventas registradas por el servidor desde que existe la regla). Ausentes en
+   * las ventas anteriores, que conservan sus importes tal como se guardaron.
+   */
+  listPrice?: number | null;
+  discountPct?: number;
+  priceMaxDiscountPct?: number;
+  priceOverride?: boolean;
+  priceReason?: string;
+  /** Quién autorizó un precio fuera del rango de Ventas (solo si `priceOverride`). */
+  priceAuthorizedBy?: { uid: string; name: string; role: "admin" | "ventas" };
+  /** Solo en ventas que vienen de una solicitud del catálogo: descuento del catálogo ya incluido en `discountPct`. */
+  catalogDiscountPct?: number;
+  /** Solo en ventas del catálogo: precio unitario de la solicitud antes del descuento. `unitPrice` y `totalRevenue` son netos. */
+  grossUnitPrice?: number;
+  registeredBy?: { uid: string; name: string; role: "admin" | "ventas" };
+  registeredAt?: Timestamp;
   /** Presentes solo si esta venta vino de una CatalogQuote (ver [[project-logianalytics-insumos]]) — ventas normales nunca los llenan. */
   quoteId?: string;
   advanceAmountCents?: number;

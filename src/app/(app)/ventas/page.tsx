@@ -16,6 +16,8 @@ import {
 import Papa from "papaparse";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRole } from "@/hooks/useRole";
+import { useSalesPolicy } from "@/hooks/useSalesPolicy";
+import { evaluateSalePrice, isOutsideRange, priceProblemMessage, fmtPct, PRICE_REASON_MIN, PRICE_REASON_MAX } from "@/lib/salePricing";
 import { useCaja } from "@/contexts/CajaContext";
 import { closeCajaSession } from "@/lib/firestore/caja";
 import { useInventory, useInvalidateInventory } from "@/hooks/useInventory";
@@ -53,6 +55,8 @@ interface CartItem {
   name: string;
   category: string;
   unitCost: number;
+  /** Precio de lista del producto (salePrice) al agregarlo al carrito. */
+  listPrice: number;
   unitPrice: number;
   quantity: number;
   maxStock: number;
@@ -340,11 +344,17 @@ function CartRow({ item, onChange, onRemove }: {
       </div>
 
       {/* Unit price */}
-      <div className="flex items-center gap-1">
-        <span className="text-xs text-slate-400">$</span>
-        <input type="number" min={0} step="0.01" value={item.unitPrice}
-          onChange={(e) => onChange({ unitPrice: Number(e.target.value) })}
-          className="w-20 text-right text-sm font-semibold border border-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-brand-500" />
+      <div className="text-right">
+        <div className="flex items-center gap-1">
+          <span className="text-xs text-slate-400">$</span>
+          <input type="number" min={0} step="0.01" value={item.unitPrice}
+            aria-label={`Precio unitario de ${item.name}`}
+            onChange={(e) => onChange({ unitPrice: Number(e.target.value) })}
+            className="w-20 text-right text-sm font-semibold border border-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-brand-500" />
+        </div>
+        {item.unitPrice !== item.listPrice && (
+          <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">Lista: {fmtCurrency(item.listPrice)}</p>
+        )}
       </div>
 
       {/* Quantity */}
@@ -698,7 +708,9 @@ function CierreTab({ sales, uid }: { sales: Sale[]; uid: string }) {
 
 export default function VentasPage() {
   const { user, profile } = useAuth();
-  const { workspaceId, can } = useRole();
+  const { workspaceId, can, isAdmin } = useRole();
+  const { policy: salesPolicy } = useSalesPolicy();
+  const [priceReason, setPriceReason] = useState("");
   const cajaEnabled = can("caja").canView;
   const { session, cajaOpen } = useCaja();
   const [tab,        setTab]       = useState<Tab>("register");
@@ -754,6 +766,7 @@ export default function VentasPage() {
         name: item.name,
         category: item.category,
         unitCost: item.unitCost,
+        listPrice: item.salePrice,
         unitPrice: item.salePrice,
         quantity: 1,
         maxStock: item.currentStock,
@@ -774,6 +787,8 @@ export default function VentasPage() {
     setCart((prev) => prev.filter((c) => c.inventoryId !== inventoryId));
   }
 
+  // Administración debe indicar el motivo si algún precio queda fuera del rango de Ventas.
+  const adminNeedsPriceReason = isAdmin && cart.some((c) => isOutsideRange(c.unitPrice, c.listPrice, salesPolicy?.maxDiscountPct ?? 0));
   const cartTotal  = cart.reduce((s, c) => s + c.quantity * c.unitPrice, 0);
   const cartCost   = cart.reduce((s, c) => s + c.quantity * c.unitCost, 0);
   const cartProfit = cartTotal - cartCost;
@@ -791,6 +806,20 @@ export default function VentasPage() {
       return;
     }
     setFormErrors({});
+
+    // Aviso antes de enviar. Quien decide es el servidor, con el precio de lista y la política
+    // que lee en la transacción; esto solo evita un viaje cuando el problema ya se ve aquí.
+    const reason = adminNeedsPriceReason ? priceReason.trim() : "";
+    if (salesPolicy) {
+      for (const c of cart) {
+        const check = evaluateSalePrice({
+          role: isAdmin ? "admin" : "ventas", unitPrice: c.unitPrice, listPrice: c.listPrice,
+          maxDiscountPct: salesPolicy.maxDiscountPct, reason,
+        });
+        if (!check.ok) { toast.error(priceProblemMessage(c.name, check, fmtCurrency)); return; }
+      }
+    }
+
     submittingRef.current = true;
     setSaving(true);
     operationIdRef.current ??= newSaleOperationId();
@@ -803,6 +832,7 @@ export default function VentasPage() {
       saleDate: new Date(saleDate),
       paymentStatus,
       dueDate: dueDate ? new Date(dueDate) : undefined,
+      ...(reason ? { priceReason: reason } : {}),
     });
     submittingRef.current = false;
     setSaving(false);
@@ -834,7 +864,7 @@ export default function VentasPage() {
       setCart([]);
       setRoute(""); setZone(""); setClient("");
       setClientRnc(""); setClientAddress(""); setClientPhone(""); setClientEmail("");
-      setNotes(""); setNcf("");
+      setNotes(""); setNcf(""); setPriceReason("");
       setPaymentStatus("pagado"); setDueDate("");
       invalidateInventory();
       invalidateSales();
@@ -1036,6 +1066,25 @@ export default function VentasPage() {
                         onRemove={() => removeFromCart(item.inventoryId)}
                       />
                     ))}
+                    {salesPolicy && !isAdmin && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {salesPolicy.maxDiscountPct > 0
+                          ? `Puedes cobrar desde ${fmtPct(salesPolicy.maxDiscountPct)} % menos hasta el precio de lista. Fuera de ese rango lo autoriza Administración.`
+                          : "Solo puedes cobrar el precio de lista. Otro precio lo autoriza Administración."}
+                      </p>
+                    )}
+                    {adminNeedsPriceReason && (
+                      <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10">
+                        <label htmlFor="price-reason" className="block text-xs font-semibold text-amber-800 dark:text-amber-300 mb-1">
+                          Motivo del precio fuera del rango (obligatorio)
+                        </label>
+                        <input id="price-reason" value={priceReason} maxLength={PRICE_REASON_MAX}
+                          onChange={(e) => setPriceReason(e.target.value)}
+                          placeholder={`Ej. muestra para cliente, reposición por garantía (mínimo ${PRICE_REASON_MIN} caracteres)`}
+                          className="w-full text-sm border border-amber-200 dark:border-amber-500/30 dark:bg-slate-800 dark:text-slate-100 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500" />
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1">Queda guardado en la venta y en la auditoría.</p>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

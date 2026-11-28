@@ -9,6 +9,7 @@ import { updateUserProfile } from "@/lib/firestore/users";
 import { createCompany, getCompany, updateCompany, saveCompanyRnc } from "@/lib/firestore/companies";
 import { normalizeCompanyRnc } from "@/lib/companyRnc";
 import { CompanyRncField } from "@/components/ui/CompanyRncField";
+import { SalesPricePolicyCard } from "@/components/ui/SalesPricePolicyCard";
 import { getCatalogSettings } from "@/lib/firestore/catalogSettings";
 import { uploadToCloudinary } from "@/lib/cloudinaryUpload";
 import { useAuth } from "@/contexts/AuthContext";
@@ -34,6 +35,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   purchase_receive: "Orden recibida",
   purchase_delete:  "Orden eliminada",
   sale_register:    "Venta registrada",
+  sales_policy_update: "Política de precios cambiada",
   customer_add:     "Cliente agregado",
   customer_update:  "Cliente actualizado",
   customer_delete:  "Cliente eliminado",
@@ -57,6 +59,7 @@ const ACTION_COLOR: Record<AuditAction, string> = {
   purchase_receive: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
   purchase_delete: "bg-red-50 text-red-700 dark:bg-red-500/15 dark:text-red-300",
   sale_register: "bg-purple-50 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300",
+  sales_policy_update: "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
   customer_add: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
   customer_update: "bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300",
   customer_delete: "bg-red-50 text-red-700 dark:bg-red-500/15 dark:text-red-300",
@@ -647,6 +650,9 @@ export default function ConfiguracionPage() {
           </form>
         </div>
         )}
+
+        {/* Política de precios de venta (solo Administración) */}
+        {isAdmin && <SalesPricePolicyCard />}
 
         {/* Push Notifications */}
         <div className="md:col-span-2 bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-6 shadow-sm">

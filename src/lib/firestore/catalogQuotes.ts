@@ -1,17 +1,13 @@
 import {
   collection, doc, getDoc, getDocs, query, orderBy, updateDoc,
-  Timestamp, runTransaction, arrayUnion,
+  Timestamp, arrayUnion,
 } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { db, auth } from "@/lib/firebase";
 import type { CatalogQuote, CatalogQuoteStatus, CatalogSettings } from "@/types";
-import { fromCents } from "@/lib/money";
 import { computeCartPricing } from "@/lib/catalogPricing";
 
 const quotesCol = (uid: string) => collection(db, "catalogQuotes", uid, "records");
 const quoteDoc = (uid: string, id: string) => doc(db, "catalogQuotes", uid, "records", id);
-const invItemDoc = (uid: string, itemId: string) => doc(db, "inventory", uid, "items", itemId);
-const salesCol = (uid: string) => collection(db, "sales", uid, "records");
-const movCol = (uid: string) => collection(db, "inventoryMovements", uid, "records");
 
 export async function listQuotes(uid: string): Promise<CatalogQuote[]> {
   const q = query(quotesCol(uid), orderBy("createdAt", "desc"));
@@ -167,152 +163,43 @@ export async function cancelQuote(uid: string, quoteId: string, by: string, note
   }
 }
 
-function fmtCurrency(v: number) {
-  return v.toLocaleString("es-DO", { style: "currency", currency: "DOP", minimumFractionDigits: 2 });
-}
-
 /**
- * Convierte una cotización confirmada en Venta dentro de una TRANSACCIÓN
- * (a diferencia de sales.ts, que hace getDoc+batch) para que:
- *  - Doble click / doble conversión no dupliquen la venta ni descuenten stock
- *    dos veces: el chequeo `status === 'convertida'` y la escritura ocurren
- *    atómicamente.
- *  - Se revalide disponibilidad real al momento de confirmar, no la del
- *    momento en que se pidió la cotización.
+ * Convierte una cotización confirmada en Venta. Lo hace el SERVIDOR
+ * (/api/catalogo/solicitudes/convertir, Admin SDK), igual que el registro de ventas: una sola
+ * transacción revalida existencias, aplica el control de precio de la empresa, crea la venta y
+ * sus movimientos, descuenta el inventario, marca la solicitud como convertida y deja el evento
+ * de auditoría (ver src/lib/catalogQuoteConvertServer.ts).
  *
- * SIN conversión parcial: si CUALQUIER ítem (haya sido marcado "por encargo"
- * al pedir la cotización, o le haya bajado el stock después) no tiene
- * existencias suficientes en este momento, la conversión entera se rechaza
- * — no se crea ninguna venta, no se toca el inventario. Se probó la
- * alternativa de vender solo los ítems listos y dejar el resto pendiente,
- * pero repartir descuento/anticipo/saldo entre dos ventas (la actual y una
- * futura, cuando llegue el stock) sin duplicar montos requeriría un
- * mini-módulo de "pedido parcial" nuevo — fuera del alcance de esta primera
- * versión. La solución más simple que mantiene los importes siempre
- * correctos es: todo o nada. Stefany reintenta cuando tenga stock del
- * producto faltante (Inventario), o cancela la solicitud si no lo va a
- * conseguir.
+ * - Solo Administración. Doble clic o reintento no duplican: la solicitud ya convertida devuelve
+ *   la venta existente.
+ * - SIN conversión parcial: si cualquier ítem no tiene existencias suficientes, no se crea
+ *   ninguna venta ni se toca el inventario.
+ * - Exige que el envío ya esté cotizado (total definido).
  *
- * También exige que el envío ya esté cotizado (quote.totalCents definido) —
- * no se puede fijar `paymentStatus`/saldo de una venta con un total a medias.
+ * `params.by` se conserva por compatibilidad: quién convierte lo decide el servidor con el token.
  */
 export async function convertQuoteToSale(
   uid: string,
   quoteId: string,
-  params: { by: string }
-): Promise<{ ok: boolean; message: string; saleOrderId?: string }> {
+  params: { by: string; priceReason?: string }
+): Promise<{ ok: boolean; message: string; saleOrderId?: string; code?: string }> {
   try {
-    const saleOrderId = doc(salesCol(uid)).id;
-
-    const result = await runTransaction(db, async (tx) => {
-      const qRef = quoteDoc(uid, quoteId);
-      const qSnap = await tx.get(qRef);
-      if (!qSnap.exists()) throw new Error("Solicitud no encontrada");
-      const quote = qSnap.data() as CatalogQuote;
-
-      if (quote.status === "convertida") {
-        return { alreadyConverted: true as const, saleOrderId: quote.saleOrderId };
-      }
-      if (quote.status !== "confirmado") {
-        throw new Error(`La solicitud debe estar "confirmado" antes de convertir (estado actual: ${quote.status})`);
-      }
-      if (quote.totalCents === undefined) {
-        throw new Error(`Falta cotizar el envío antes de convertir — el total todavía está "por cotizar".`);
-      }
-
-      // Leer TODOS los productos involucrados antes de escribir nada (regla de Firestore transactions).
-      const itemRefs = quote.items.map((it) => invItemDoc(uid, it.inventoryId));
-      const itemSnaps = await Promise.all(itemRefs.map((ref) => tx.get(ref)));
-
-      const insufficient: string[] = [];
-      for (let i = 0; i < quote.items.length; i++) {
-        const snap = itemSnaps[i];
-        const it = quote.items[i];
-        if (!snap.exists()) { insufficient.push(`"${it.productName}" ya no existe en inventario`); continue; }
-        const stock = snap.data()!.currentStock as number;
-        if (stock < it.quantity) insufficient.push(`"${it.productName}" (disponible ${stock}, pedido ${it.quantity})`);
-      }
-      if (insufficient.length > 0) {
-        throw new Error(
-          `No se puede convertir: falta stock de ${insufficient.join(", ")}. Reponé el inventario y reintentá, o cancelá/ajustá la solicitud — no se vende parcialmente para no descuadrar el descuento y el anticipo.`
-        );
-      }
-
-      const now = Timestamp.now();
-      const d = now.toDate();
-      const yy = String(d.getFullYear()).slice(2);
-      const mm = String(d.getMonth() + 1).padStart(2, "0");
-      const dd = String(d.getDate()).padStart(2, "0");
-      const invoiceNumber = `FAC-${yy}${mm}${dd}-${saleOrderId.slice(-4).toUpperCase()}`;
-
-      // El saldo ya cobrado (anticipo) NO se vuelve a registrar como un pago
-      // aparte acá — es el MISMO monto que ya vive en quote.payments[], solo
-      // se refleja en la venta para que Cuentas por Cobrar sepa cuánto falta.
-      const balanceDueCents = quote.balanceDueCents ?? 0;
-      // "credito" (no "pendiente") para que aparezca en Cuentas por Cobrar y
-      // Stefany pueda cerrarla ahí con el flujo habitual — "pendiente" queda
-      // fuera de esa pantalla (ver cuentas-por-cobrar/page.tsx) y el saldo se
-      // habría perdido de vista. Sin dueDate: el saldo es contra entrega, sin
-      // fecha de vencimiento fija que podamos prometer.
-      const paymentStatus = balanceDueCents > 0 ? "credito" : "pagado";
-
-      for (let i = 0; i < quote.items.length; i++) {
-        const it = quote.items[i];
-        const snap = itemSnaps[i];
-        const data = snap.data()!;
-        const unitCost = data.unitCost as number;
-        const unitPrice = fromCents(it.unitPriceCents);
-        const totalRevenue = it.quantity * unitPrice;
-        const totalCost = it.quantity * unitCost;
-
-        const saleRef = doc(salesCol(uid));
-        tx.set(saleRef, {
-          saleOrderId, invoiceNumber,
-          inventoryId: it.inventoryId, sku: it.sku, productName: it.productName, category: it.category,
-          quantity: it.quantity, unitPrice, unitCost,
-          route: quote.deliveryMethod === "retiro" ? "Retiro en tienda" : `Entrega - ${quote.zone ?? ""}`,
-          zone: quote.zone ?? (quote.deliveryMethod === "retiro" ? "Retiro" : ""),
-          client: quote.customerName,
-          clientPhone: quote.customerPhone,
-          clientAddress: quote.address ?? "",
-          notes: [it.variantLabel, quote.customerNote].filter(Boolean).join(" · "),
-          paymentStatus,
-          saleDate: now,
-          totalRevenue, totalCost, profit: totalRevenue - totalCost,
-          quoteId,
-          advanceAmountCents: quote.advanceAmountCents ?? 0,
-          balanceDueCents,
-          deliveryStatus: "pendiente",
-        });
-
-        tx.update(itemRefs[i], { currentStock: Math.max(0, (data.currentStock as number) - it.quantity), updatedAt: now });
-        tx.set(doc(movCol(uid)), {
-          inventoryId: it.inventoryId, sku: it.sku, productName: it.productName,
-          movementType: "sale", quantity: -it.quantity,
-          reference: `Catálogo ${saleOrderId.slice(-6)}`,
-          note: `${it.productName} x${it.quantity} @ ${fmtCurrency(unitPrice)} (solicitud ${quote.publicRef})`,
-          createdAt: now,
-        });
-      }
-
-      tx.update(qRef, {
-        status: "convertida" as CatalogQuoteStatus,
-        saleOrderId,
-        updatedAt: now,
-        history: arrayUnion({
-          action: "convertida", by: fmtBy(params.by), at: now,
-          note: `${quote.items.length} ítem(s) vendidos`,
-        }),
-      });
-
-      return { alreadyConverted: false as const, saleOrderId };
+    const user = auth.currentUser;
+    if (!user) return { ok: false, code: "unauthenticated", message: "Inicia sesión para convertir la solicitud." };
+    const token = await user.getIdToken();
+    const d = new Date();
+    const invoiceDay = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+    const res = await fetch("/api/catalogo/solicitudes/convertir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ quoteId, invoiceDay, ...(params.priceReason?.trim() ? { priceReason: params.priceReason.trim() } : {}) }),
     });
-
-    if (result.alreadyConverted) {
-      return { ok: true, message: "Esta solicitud ya había sido convertida a venta.", saleOrderId: result.saleOrderId };
+    const json = await res.json().catch(() => null);
+    if (json && typeof json === "object" && "ok" in json) {
+      return json as { ok: boolean; message: string; saleOrderId?: string; code?: string };
     }
-    return { ok: true, message: "Venta registrada a partir de la solicitud.", saleOrderId: result.saleOrderId };
-  } catch (e: unknown) {
-    return { ok: false, message: e instanceof Error ? e.message : "Error desconocido" };
+    return { ok: false, message: "Respuesta inesperada del servidor. Revisa la solicitud antes de reintentar." };
+  } catch {
+    return { ok: false, code: "network", message: "No se pudo conectar con el servidor. Reintenta: si ya se convirtió, no se duplicará." };
   }
 }
