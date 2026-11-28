@@ -436,9 +436,12 @@ npm run lint
 
 ## Publicación
 
-- **Aplicación.** El proyecto de Vercel está conectado a este repositorio: cada cambio en la rama `master`
-  publica en producción y cada rama o pull request genera una vista previa. Los cambios se proponen por
-  pull request. También se puede publicar a mano con `npm run deploy` (vista previa) y `npm run deploy:prod`.
+- **Aplicación.** El proyecto de Vercel está conectado a este repositorio: cada rama o pull request genera
+  una vista previa. La producción se publica a mano, con `npm run deploy:prod` o con el procedimiento de
+  publicar sin mover el dominio y promover después que describe
+  [docs/VENTAS_SERVIDOR.md](docs/VENTAS_SERVIDOR.md). El proyecto tiene configurado un paso que puede omitir
+  el build automático de `master`, así que subir a esa rama no garantiza por sí solo una publicación: conviene
+  comprobarlo en Vercel. Los cambios se proponen por pull request.
 - **Reglas de Firestore.** Se publican aparte, con `npx firebase-tools deploy --only firestore:rules,firestore:indexes`.
   Publicar la aplicación no publica las reglas, ni al revés.
 - **Tareas programadas.** `vercel.json` define el reporte mensual y el procesamiento diario de avisos; solo
