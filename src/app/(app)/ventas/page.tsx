@@ -391,10 +391,14 @@ function CartRow({ item, onChange, onRemove }: {
 
 // ── Analytics tab ─────────────────────────────────────────────────────────────
 
-function AnalyticsTab({ sales }: { sales: Sale[] }) {
+// `showProfit`: ganancia, margen y costo solo para quien puede verlos (canSeeProfit). Sin ese
+// permiso el análisis se arma solo con ingresos y unidades.
+function AnalyticsTab({ sales, showProfit }: { sales: Sale[]; showProfit: boolean }) {
   const summary  = computeSummary(sales);
   const daily    = computeDailyStats(sales);
-  const byProd   = computeByProduct(sales).slice(0, 7);
+  const byProd   = (showProfit
+    ? computeByProduct(sales)
+    : computeByProduct(sales).sort((a, b) => b.revenue - a.revenue)).slice(0, 7);
   const byClient = computeByClient(sales).filter((c) => c.client !== "Sin cliente").slice(0, 5);
   const margin   = summary.revenue > 0 ? (summary.profit / summary.revenue * 100) : 0;
 
@@ -404,8 +408,8 @@ function AnalyticsTab({ sales }: { sales: Sale[] }) {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {[
           { label: "Ingresos totales",  value: fmtCurrency(summary.revenue), sub: `${summary.numSales} ventas`,               icon: DollarSign, color: "indigo" },
-          { label: "Ganancia total",    value: fmtCurrency(summary.profit),  sub: `Margen ${fmt(margin, 1)}%`,                icon: TrendingUp, color: "emerald" },
-          { label: "Unidades vendidas", value: fmt(summary.totalUnits, 0),   sub: `Costo ${fmtCurrency(summary.cost)}`,       icon: Package,    color: "amber" },
+          ...(showProfit ? [{ label: "Ganancia total", value: fmtCurrency(summary.profit), sub: `Margen ${fmt(margin, 1)}%`, icon: TrendingUp, color: "emerald" }] : []),
+          { label: "Unidades vendidas", value: fmt(summary.totalUnits, 0),   sub: showProfit ? `Costo ${fmtCurrency(summary.cost)}` : "en el período", icon: Package, color: "amber" },
           { label: "Ticket promedio",   value: summary.numSales > 0 ? fmtCurrency(summary.revenue / summary.numSales) : "$0",
             sub: "por transacción", icon: Receipt, color: "blue" },
         ].map(({ label, value, sub, icon: Icon, color }) => (
@@ -428,7 +432,7 @@ function AnalyticsTab({ sales }: { sales: Sale[] }) {
           <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-5 shadow-sm">
             <div className="flex items-center gap-2 mb-4">
               <Award size={16} className="text-indigo-500" />
-              <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">Top productos por ganancia</h3>
+              <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">{showProfit ? "Top productos por ganancia" : "Top productos por ingresos"}</h3>
             </div>
             <ResponsiveContainer width="100%" height={200}>
               <BarChart data={byProd} layout="vertical" margin={{ top: 0, right: 8, left: 0, bottom: 0 }}>
@@ -437,8 +441,8 @@ function AnalyticsTab({ sales }: { sales: Sale[] }) {
                 <YAxis type="category" dataKey="productName" tick={{ fontSize: 11 }} width={90} axisLine={false} tickLine={false}
                   tickFormatter={(v: string) => v.length > 13 ? v.slice(0, 13) + "…" : v} />
                 <Tooltip contentStyle={{ borderRadius: 10, border: "none", fontSize: 12 }}
-                  formatter={(v: number) => [fmtCurrency(v), "Ganancia"]} />
-                <Bar dataKey="profit" radius={[0, 6, 6, 0]}>
+                  formatter={(v: number) => [fmtCurrency(v), showProfit ? "Ganancia" : "Ingresos"]} />
+                <Bar dataKey={showProfit ? "profit" : "revenue"} radius={[0, 6, 6, 0]}>
                   {byProd.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />)}
                 </Bar>
               </BarChart>
@@ -480,7 +484,7 @@ function AnalyticsTab({ sales }: { sales: Sale[] }) {
                         style={{ width: `${pct}%`, background: CHART_COLORS[i % CHART_COLORS.length] }} />
                     </div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      {c.numSales} venta{c.numSales !== 1 ? "s" : ""} · {c.totalUnits} u · ganancia {fmtCurrency(c.profit)} · {c.marginPct}% margen
+                      {c.numSales} venta{c.numSales !== 1 ? "s" : ""} · {c.totalUnits} u{showProfit ? ` · ganancia ${fmtCurrency(c.profit)} · ${c.marginPct}% margen` : ""}
                     </p>
                   </div>
                 );
@@ -505,7 +509,7 @@ function AnalyticsTab({ sales }: { sales: Sale[] }) {
               <Tooltip formatter={(v: number) => [fmtCurrency(v), ""]} />
               <Legend />
               <Line type="monotone" dataKey="revenue" name="Ingresos" stroke="#6366f1" strokeWidth={2} dot={false} />
-              <Line type="monotone" dataKey="profit"  name="Ganancia" stroke="#10b981" strokeWidth={2} dot={false} />
+              {showProfit && <Line type="monotone" dataKey="profit"  name="Ganancia" stroke="#10b981" strokeWidth={2} dot={false} />}
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -708,7 +712,7 @@ function CierreTab({ sales, uid }: { sales: Sale[]; uid: string }) {
 
 export default function VentasPage() {
   const { user, profile } = useAuth();
-  const { workspaceId, can, isAdmin } = useRole();
+  const { workspaceId, can, isAdmin, canSeeProfit } = useRole();
   const { policy: salesPolicy } = useSalesPolicy();
   const [priceReason, setPriceReason] = useState("");
   const cajaEnabled = can("caja").canView;
@@ -927,8 +931,8 @@ export default function VentasPage() {
       cliente:       s.client,
       estado_pago:   s.paymentStatus ?? "pagado",
       ingreso:       s.totalRevenue,
-      costo:         s.totalCost,
-      ganancia:      s.profit,
+      // Costo y ganancia solo salen en el archivo de quien puede verlos.
+      ...(canSeeProfit ? { costo: s.totalCost, ganancia: s.profit } : {}),
     })));
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     const a = document.createElement("a"); a.href = url;
@@ -972,7 +976,7 @@ export default function VentasPage() {
   return (
     <div>
       {invoice && (
-        <InvoiceModal data={invoice} onClose={() => setInvoice(null)} />
+        <InvoiceModal data={invoice} onClose={() => setInvoice(null)} showProfit={canSeeProfit} />
       )}
       {showPicker && (
         <ProductPickerModal
@@ -1234,10 +1238,12 @@ export default function VentasPage() {
                   <div className="space-y-2 mb-4">
                     {[
                       { label: "Subtotal",  value: fmtCurrency(cartTotal),  color: "text-slate-800 dark:text-slate-100" },
-                      { label: "Costo",     value: fmtCurrency(cartCost),   color: "text-red-500" },
-                      { label: "Ganancia",  value: fmtCurrency(cartProfit), color: cartProfit >= 0 ? "text-emerald-600" : "text-red-500" },
-                      { label: "Margen",    value: `${cartMargin.toFixed(1)}%`,
-                        color: cartMargin >= 20 ? "text-emerald-600" : cartMargin >= 10 ? "text-amber-500" : "text-red-500" },
+                      ...(canSeeProfit ? [
+                        { label: "Costo",     value: fmtCurrency(cartCost),   color: "text-red-500" },
+                        { label: "Ganancia",  value: fmtCurrency(cartProfit), color: cartProfit >= 0 ? "text-emerald-600" : "text-red-500" },
+                        { label: "Margen",    value: `${cartMargin.toFixed(1)}%`,
+                          color: cartMargin >= 20 ? "text-emerald-600" : cartMargin >= 10 ? "text-amber-500" : "text-red-500" },
+                      ] : []),
                     ].map(({ label, value, color }) => (
                       <div key={label} className="flex justify-between items-center text-sm">
                         <span className="text-slate-500 dark:text-slate-400">{label}</span>
@@ -1275,7 +1281,7 @@ export default function VentasPage() {
               <p className="text-slate-400">No hay datos de ventas en este período</p>
             </div>
           ) : (
-            <AnalyticsTab sales={sales} />
+            <AnalyticsTab sales={sales} showProfit={canSeeProfit} />
           )}
         </div>
       )}
@@ -1333,9 +1339,11 @@ export default function VentasPage() {
                       <div className="flex items-center justify-between mt-2">
                         <span className="text-xs text-slate-500 dark:text-slate-400">{s.quantity} u × {fmtCurrency(s.unitPrice)}</span>
                         <div className="flex items-center gap-3">
-                          <span className={`text-sm font-semibold ${s.profit >= 0 ? "text-emerald-600" : "text-red-500"}`}>
-                            {fmtCurrency(s.profit)}
-                          </span>
+                          {canSeeProfit && (
+                            <span className={`text-sm font-semibold ${s.profit >= 0 ? "text-emerald-600" : "text-red-500"}`}>
+                              {fmtCurrency(s.profit)}
+                            </span>
+                          )}
                           <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{fmtCurrency(s.totalRevenue)}</span>
                         </div>
                       </div>
@@ -1348,7 +1356,7 @@ export default function VentasPage() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-700/40 border-b border-slate-100 dark:border-slate-700">
-                      {["Fecha","Producto","SKU","Cant.","Precio u.","Ruta","Cliente","Pago","Ingreso","Ganancia","FC"].map((h) => (
+                      {["Fecha","Producto","SKU","Cant.","Precio u.","Ruta","Cliente","Pago","Ingreso",...(canSeeProfit ? ["Ganancia"] : []),"FC"].map((h) => (
                         <th key={h} className="text-left py-3 px-4 font-medium whitespace-nowrap">{h}</th>
                       ))}
                     </tr>
@@ -1373,9 +1381,11 @@ export default function VentasPage() {
                             </span>
                           </td>
                           <td className="py-2.5 px-4 text-indigo-600 dark:text-indigo-400 font-medium whitespace-nowrap">{fmtCurrency(s.totalRevenue)}</td>
-                          <td className={`py-2.5 px-4 font-medium whitespace-nowrap ${s.profit >= 0 ? "text-emerald-600" : "text-red-500"}`}>
-                            {fmtCurrency(s.profit)}
-                          </td>
+                          {canSeeProfit && (
+                            <td className={`py-2.5 px-4 font-medium whitespace-nowrap ${s.profit >= 0 ? "text-emerald-600" : "text-red-500"}`}>
+                              {fmtCurrency(s.profit)}
+                            </td>
+                          )}
                           <td className="py-2.5 px-4">
                             <span className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-brand-600 dark:text-brand-300 bg-brand-50 dark:bg-brand-500/15 rounded-lg border border-brand-100 dark:border-brand-500/30 hover:bg-brand-100 dark:hover:bg-brand-500/25 transition">
                               <Receipt size={11} /> Ver

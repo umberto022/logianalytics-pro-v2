@@ -31,8 +31,9 @@ const EMPTY_ROUTE = { name: "", zone: "", province: "", description: "", active:
 
 export default function RutasPage() {
   const { user } = useAuth();
-  const { workspaceId, can } = useRole();
-  const canViewAnalytics = can("ventas").canView;
+  const { workspaceId, can, canSeeProfit } = useRole();
+  // Las analíticas de rutas son de ganancia y margen: solo para quien puede verlos.
+  const canViewAnalytics = can("ventas").canView && canSeeProfit;
   const [tab,     setTab]    = useState<Tab>(canViewAnalytics ? "analytics" : "gestion");
   const [period,  setPeriod] = useState<Period>(30);
   const [loading, setLoading]= useState(true);

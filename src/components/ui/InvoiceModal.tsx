@@ -37,7 +37,8 @@ export interface InvoiceData {
     category: string;
     quantity: number;
     unitPrice: number;
-    unitCost: number;
+    /** Solo se usa para la nota interna de ganancia (`showProfit`). Quien no ve el costo no lo envía. */
+    unitCost?: number;
     /** Importe guardado de la línea. Si viene, el total de la línea es este y no cantidad × precio
      *  (en ventas del catálogo el descuento se reparte por centavos entre las líneas). */
     lineTotal?: number;
@@ -73,7 +74,12 @@ function fmtDateShort(d: Date) {
   return d.toLocaleDateString("es-ES", { day: "2-digit", month: "2-digit", year: "numeric" });
 }
 
-export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: () => void }) {
+/**
+ * `showProfit`: muestra la nota interna de ganancia y margen (solo en pantalla, nunca se imprime).
+ * Apagada por defecto: quien abre el modal la enciende solo para los perfiles que pueden ver la
+ * ganancia (canSeeProfit en src/lib/costVisibility.ts).
+ */
+export function InvoiceModal({ data, onClose, showProfit = false }: { data: InvoiceData; onClose: () => void; showProfit?: boolean }) {
   const [withTax, setWithTax] = useState(false);
 
   const lineTotalOf = (i: InvoiceData["items"][number]) => i.lineTotal ?? i.quantity * i.unitPrice;
@@ -87,7 +93,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
   const docTitle     = isQuote ? "COTIZACIÓN" : isPaid ? "RECIBO" : "COMPROBANTE DE VENTA";
   const docNumber    = isQuote ? data.invoiceNumber : receiptNumber(data.invoiceNumber);
   const manualNcf    = declaredNcf(data.ncf);
-  const totalProfit  = data.items.reduce((s, i) => s + lineTotalOf(i) - i.quantity * i.unitCost, 0);
+  const totalProfit  = data.items.reduce((s, i) => s + lineTotalOf(i) - i.quantity * (i.unitCost ?? 0), 0);
   const margin       = subtotalBase > 0 ? (totalProfit / subtotalBase * 100).toFixed(1) : "0";
 
   const pendingBalance = !isQuote && (data.paymentStatus === "pendiente" || data.paymentStatus === "credito");
@@ -452,7 +458,7 @@ export function InvoiceModal({ data, onClose }: { data: InvoiceData; onClose: ()
             </div>
 
             {/* Internal margin note — screen only */}
-            {!isQuote && <div className="bg-emerald-50 border border-emerald-100 rounded-xl px-4 py-2.5 flex items-center justify-between text-xs text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300">
+            {showProfit && !isQuote && <div className="bg-emerald-50 border border-emerald-100 rounded-xl px-4 py-2.5 flex items-center justify-between text-xs text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300">
               <span className="font-medium">Ganancia estimada (solo visible internamente)</span>
               <span className="font-bold">{fmtCurrency(totalProfit)} · {margin}% margen</span>
             </div>}

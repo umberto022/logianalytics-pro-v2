@@ -111,21 +111,26 @@ service cloud.firestore {
         request.resource.data.ownerId == resource.data.ownerId;
     }
 
-    // Inventory: Logística crea/edita; Ventas reads (to know what's sellable);
-    // Compras reads (to look up products/stock while building purchase orders).
+    // Inventory: Logística crea/edita; Compras reads (to look up products/stock
+    // while building purchase orders). El documento completo incluye el costo
+    // (unitCost, priceHistory): solo lo leen los roles que ven el costo
+    // (src/lib/costVisibility.ts). Ventas NO lo lee desde el navegador: recibe
+    // existencias y precio de lista del servidor (/api/inventario/lista, Admin SDK).
     // Eliminar queda solo para Admin — coincide con el AdminButton de
     // inventario/page.tsx; separado de create/update porque el keyword `write`
     // de Firestore Rules cubre create+update+delete juntos, y sin este split
     // Logística podría borrar un producto llamando al SDK directo, saltándose
     // el botón deshabilitado en la UI.
     match /inventory/{workspaceId}/items/{itemId} {
-      allow read: if roleIn(workspaceId, ['admin', 'logistica', 'ventas', 'compras']);
+      allow read: if roleIn(workspaceId, ['admin', 'logistica', 'compras']);
       allow create, update: if roleIn(workspaceId, ['admin', 'logistica']);
       allow delete: if roleIn(workspaceId, ['admin']);
     }
 
+    // Los movimientos pueden llevar el costo real en la nota (producción propia):
+    // solo los leen roles que ven el costo. Ninguna pantalla de Ventas los usa.
     match /inventoryMovements/{workspaceId}/records/{movId} {
-      allow read: if roleIn(workspaceId, ['admin', 'logistica', 'ventas']);
+      allow read: if roleIn(workspaceId, ['admin', 'logistica']);
       allow write: if roleIn(workspaceId, ['admin', 'logistica']);
     }
 
@@ -133,12 +138,14 @@ service cloud.firestore {
     // servidor con el Admin SDK en /api/ventas/registrar: Ventas NO escribe inventario ni
     // movimientos desde el navegador.
 
-    // Ventas lee las ventas y solo puede cambiar el estado de pago de una existente
-    // (updateSalePaymentStatus); no crea, no reescribe cantidades ni importes ya registrados
-    // y no borra. Las ventas nuevas las crea el servidor (/api/ventas/registrar, Admin SDK)
-    // o Admin. Admin conserva control total.
+    // El documento de una venta incluye costo y ganancia (unitCost, totalCost, profit): solo
+    // lo lee Admin, el único rol que ve la ganancia (src/lib/costVisibility.ts). Ventas recibe
+    // su historial sin esos campos del servidor (/api/ventas/lista, Admin SDK) y solo puede
+    // cambiar el estado de pago de una venta existente (updateSalePaymentStatus); no crea, no
+    // reescribe cantidades ni importes ya registrados y no borra. Las ventas nuevas las crea el
+    // servidor (/api/ventas/registrar, Admin SDK) o Admin. Admin conserva control total.
     match /sales/{workspaceId}/records/{saleId} {
-      allow read: if roleIn(workspaceId, ['admin', 'ventas']);
+      allow read: if roleIn(workspaceId, ['admin']);
       allow write: if roleIn(workspaceId, ['admin']);
       allow update: if roleIn(workspaceId, ['ventas']) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentStatus', 'updatedAt']);

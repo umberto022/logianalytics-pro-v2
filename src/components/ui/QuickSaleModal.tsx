@@ -8,7 +8,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useRole } from "@/hooks/useRole";
 import { useSalesPolicy } from "@/hooks/useSalesPolicy";
 import { evaluateSalePrice, isOutsideRange, priceProblemMessage, fmtPct, PRICE_REASON_MIN, PRICE_REASON_MAX } from "@/lib/salePricing";
-import { listInventory } from "@/lib/firestore/inventory";
+import { listInventoryForRole } from "@/lib/costScopedData";
 import { registerSale, newSaleOperationId } from "@/lib/firestore/sales";
 import { fmtCurrency, fmt } from "@/lib/utils";
 import type { InventoryItem } from "@/types";
@@ -21,7 +21,7 @@ interface Props {
 
 export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
   const { user } = useAuth();
-  const { workspaceId, isAdmin } = useRole();
+  const { workspaceId, role, isAdmin, canSeeProfit } = useRole();
   const { policy: salesPolicy } = useSalesPolicy(isOpen);
   const [priceReason, setPriceReason] = useState("");
   const [items,  setItems]  = useState<InventoryItem[]>([]);
@@ -35,7 +35,8 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
 
   const load = useCallback(async () => {
     if (!user || !isOpen) return;
-    const inv = await listInventory(workspaceId);
+    // La fuente depende del rol: quien no ve el costo recibe la lista sin costo del servidor.
+    const inv = await listInventoryForRole(workspaceId, role);
     setItems(inv);
     if (inv.length) {
       setForm((p) => ({ ...p, inventoryId: inv[0].id, unitPrice: inv[0].salePrice }));
@@ -56,7 +57,8 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
   // Administración debe indicar el motivo si el precio queda fuera del rango de Ventas.
   const adminNeedsPriceReason = isAdmin && !!selected && isOutsideRange(form.unitPrice, selected.salePrice, salesPolicy?.maxDiscountPct ?? 0);
   const total  = form.quantity * form.unitPrice;
-  const cost   = form.quantity * (selected?.unitCost ?? 0);
+  // Ganancia y margen: solo para quien puede verlos (el costo ni siquiera llega a los demás).
+  const cost   = canSeeProfit ? form.quantity * (selected?.unitCost ?? 0) : 0;
   const profit = total - cost;
   const pct    = total > 0 ? (profit / total) * 100 : 0;
 
@@ -235,12 +237,14 @@ export function QuickSaleModal({ isOpen, onClose, onSuccess }: Props) {
               </div>
             )}
 
-            {/* Live profit preview */}
+            {/* Vista previa: total para todos; ganancia y margen solo para quien puede verlos */}
             <div className="bg-gradient-to-r from-slate-50 to-brand-50 rounded-xl px-4 py-3 border border-slate-100 flex items-center gap-0 divide-x divide-slate-200 dark:from-slate-700/40 dark:to-brand-500/10 dark:border-slate-700 dark:divide-slate-700">
               {[
                 { label: "Total",    value: fmtCurrency(total),  color: "text-indigo-600 dark:text-indigo-300" },
-                { label: "Ganancia", value: fmtCurrency(profit), color: profit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-500 dark:text-red-400" },
-                { label: "Margen",   value: `${fmt(pct, 1)}%`,   color: pct >= 20 ? "text-emerald-600 dark:text-emerald-400" : pct >= 10 ? "text-amber-500 dark:text-amber-400" : "text-red-500 dark:text-red-400" },
+                ...(canSeeProfit ? [
+                  { label: "Ganancia", value: fmtCurrency(profit), color: profit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-500 dark:text-red-400" },
+                  { label: "Margen",   value: `${fmt(pct, 1)}%`,   color: pct >= 20 ? "text-emerald-600 dark:text-emerald-400" : pct >= 10 ? "text-amber-500 dark:text-amber-400" : "text-red-500 dark:text-red-400" },
+                ] : []),
               ].map(({ label, value, color }) => (
                 <div key={label} className="flex-1 px-3 text-center">
                   <p className="text-xs text-slate-400 mb-0.5">{label}</p>
